@@ -6,6 +6,8 @@ build_exec(
         routing/dijkstra.cc
         metrics/metrics.cc
         failures/failure-manager.cc
+        controller/controller-client.cc
+        routing/ai-routing.cc
     LIBRARIES_TO_LINK
         "${ns3-libs}"
         "${ns3-contrib-libs}"

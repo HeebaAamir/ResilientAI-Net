@@ -11,6 +11,8 @@
 #include "ns3/ipv4-global-routing-helper.h"
 #include "ns3/flow-monitor-module.h"
 #include "ns3/ipv4-static-routing-helper.h"
+#include "routing/ai-routing.h"
+#include "controller/controller-client.h"
 #include <fstream>
 #include <vector>
 #include <memory>
@@ -22,6 +24,37 @@
 using namespace std;
 using namespace ns3;
 NS_LOG_COMPONENT_DEFINE("FirstNetwork");
+void RunAiRouting(
+    NodeContainer nodes,
+    vector<LinkInfo>* links,
+    shared_ptr<vector<vector<int>>> graph,
+    uint32_t sourceNode,
+    uint32_t destinationNode,
+    Ipv4Address destination,
+    ControllerClient* controller
+)
+{
+    if (controller == nullptr)
+        return;
+
+    cout << "\n--- Running AI routing ---" << endl;
+
+    bool success = InstallAiRoutes(
+        nodes,
+        links,
+        graph,
+        sourceNode,
+        destinationNode,
+        destination,
+        *controller
+    );
+
+    if (!success)
+    {
+        cerr << "AI routing failed. Existing routes will be retained."
+             << endl;
+    }
+}
 
 
 int main(int argc, char *argv[])
@@ -286,6 +319,22 @@ int main(int argc, char *argv[])
     for (const auto& link : links){
     AddEdge(*graph, link.nodeA, link.nodeB, link.weight);
     }
+
+    // Connect to the persistent Python AI controller
+    ControllerClient controller;
+
+    bool controllerConnected = controller.Connect();
+
+    if (controllerConnected)
+    {
+    cout << "Python AI controller connected successfully!"
+         << endl;
+}
+else
+{
+    cout << "Python AI controller unavailable. "
+         << "Dijkstra fallback will be used." << endl;
+}
 
     // Configure routing metrics for every physical link
     for (const auto& link : links){
