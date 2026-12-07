@@ -74,77 +74,94 @@ void FailLink(
         return;
     }
 
-    // The second node in the path is the next hop
-uint32_t nextHop = path[1];
 
-// Find the physical link connecting the source to the selected next hop
-LinkInfo* selectedLink = nullptr;
+    // Remove old destination routes from all nodes
+    Ipv4StaticRoutingHelper routingHelper;
 
-for (auto& link : *links)
-{
-    if ((link.nodeA == sourceNode && link.nodeB == nextHop) ||
-        (link.nodeB == sourceNode && link.nodeA == nextHop))
+    for (uint32_t nodeId = 0; nodeId < nodes.GetN(); nodeId++)
     {
-        selectedLink = &link;
-        break;
+        Ptr<Ipv4> ipv4 = nodes.Get(nodeId)->GetObject<Ipv4>();
+
+        Ptr<Ipv4StaticRouting> staticRouting =
+            routingHelper.GetStaticRouting(ipv4);
+
+        for (int32_t i = staticRouting->GetNRoutes() - 1; i >= 0; i--)
+        {
+            Ipv4RoutingTableEntry route = staticRouting->GetRoute(i);
+
+            if (route.IsHost() && route.GetDest() == destination)
+            {
+                staticRouting->RemoveRoute(i);
+            }
+        }
     }
-}
 
-if (selectedLink == nullptr)
-{
-    cout << "ERROR: Selected next-hop link not found!" << endl;
-    return;
-}
-
-// Determine which device and interface belong to the source
-uint32_t sourceIndex =
-    (selectedLink->nodeA == sourceNode) ? 0 : 1;
-
-uint32_t nextHopIndex = 1 - sourceIndex;
-
-// Get the source node's IPv4 interface
-Ptr<Ipv4> sourceIpv4 =
-    nodes.Get(sourceNode)->GetObject<Ipv4>();
-
-int32_t interfaceIndex =
-    sourceIpv4->GetInterfaceForDevice(
-        selectedLink->devices.Get(sourceIndex)
-    );
-
-if (interfaceIndex < 0)
-{
-    cout << "ERROR: Source interface not found!" << endl;
-    return;
-}
-
-// Get the next hop's IP address
-Ipv4Address gateway =
-    selectedLink->interfaces.GetAddress(nextHopIndex);
-
-// Install the Dijkstra-selected next-hop route
-Ipv4StaticRoutingHelper routingHelper;
-
-Ptr<Ipv4StaticRouting> staticRouting =
-    routingHelper.GetStaticRouting(sourceIpv4);
-
-for (int32_t i = staticRouting->GetNRoutes() - 1; i >= 0; i--)
-{
-    Ipv4RoutingTableEntry route = staticRouting->GetRoute(i);
-
-    if (route.IsHost() && route.GetDest() == destination)
+    // Install a next-hop route at every node along the Dijkstra path
+    for (size_t i = 0; i + 1 < path.size(); i++)
     {
-        staticRouting->RemoveRoute(i);
+        uint32_t currentNode = static_cast<uint32_t>(path[i]);
+        uint32_t nextHop = static_cast<uint32_t>(path[i + 1]);
+
+        LinkInfo* selectedLink = nullptr;
+
+        // Find the physical link connecting these consecutive nodes
+        for (auto& info : *links)
+        {
+            if (((info.nodeA == currentNode && info.nodeB == nextHop) ||
+                 (info.nodeA == nextHop && info.nodeB == currentNode))
+                && info.linkUp)
+            {
+                selectedLink = &info;
+                break;
+            }
+        }
+
+        if (selectedLink == nullptr)
+        {
+            cout << "ERROR: Active link not found between Node "
+                 << currentNode << " and Node " << nextHop << endl;
+            return;
+        }
+
+        // Identify the device belonging to the forwarding node
+        uint32_t currentIndex =
+            (selectedLink->nodeA == currentNode) ? 0 : 1;
+
+        uint32_t nextIndex = 1 - currentIndex;
+
+        Ptr<Ipv4> currentIpv4 =
+            nodes.Get(currentNode)->GetObject<Ipv4>();
+
+        int32_t interfaceIndex =
+            currentIpv4->GetInterfaceForDevice(
+                selectedLink->devices.Get(currentIndex)
+            );
+
+        if (interfaceIndex < 0)
+        {
+            cout << "ERROR: Interface not found for Node "
+                 << currentNode << endl;
+            return;
+        }
+
+        // Obtain the next-hop gateway address
+        Ipv4Address gateway =
+            selectedLink->interfaces.GetAddress(nextIndex);
+
+        // Install the destination route on this forwarding node
+        Ptr<Ipv4StaticRouting> staticRouting =
+            routingHelper.GetStaticRouting(currentIpv4);
+
+        staticRouting->AddHostRouteTo(
+            destination,
+            gateway,
+            static_cast<uint32_t>(interfaceIndex)
+        );
+
+        cout << "Installed next hop: Node "
+             << currentNode << " -> Node " << nextHop << endl;
     }
-}
 
-staticRouting->AddHostRouteTo(
-    destination,
-    gateway,
-    static_cast<uint32_t>(interfaceIndex)
-);
-
-cout << "Installed next hop: Node " << sourceNode
-     << " -> Node " << nextHop << endl;
     cout << "Dijkstra routing updated: ";
 
     for (size_t i = 0; i < path.size(); i++)
