@@ -12,3 +12,4 @@ build_exec(
     EXECUTABLE_DIRECTORY_PATH
         ${CMAKE_OUTPUT_DIRECTORY}/scratch/first-network
 )
+

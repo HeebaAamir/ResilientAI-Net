@@ -42,3 +42,4 @@ void CollectLinkMetrics(
 uint32_t GetNextRunId(const std::string& filename);
 
 #endif
+

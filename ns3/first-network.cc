@@ -81,7 +81,7 @@ int main(int argc, char *argv[])
     RngSeedManager::SetSeed(seed);
     RngSeedManager::SetRun(runNumber);
     cout << "Random seed: " << seed << " | Random run: " << runNumber << endl;
-
+    
     double simulationEndTime = secondFailureTime + postFailureDuration;
 
     // Validating simulation parameters before starting
@@ -120,7 +120,7 @@ int main(int argc, char *argv[])
 
     LogComponentEnable("UdpEchoServerApplication", LOG_LEVEL_INFO);
     LogComponentEnable("UdpEchoClientApplication", LOG_LEVEL_INFO);
-
+    
     // Configure the number of nodes and traffic endpoints
     uint32_t numNodes = 6;
 
@@ -182,7 +182,7 @@ int main(int argc, char *argv[])
     deviceA->GetQueue()->TraceConnectWithoutContext("Drop", MakeBoundCallback(&LinkQueueDrop, i));
     deviceB->GetQueue()->TraceConnectWithoutContext("Drop", MakeBoundCallback(&LinkQueueDrop, i));
 }
-
+    
     // Find a destination IP address on a link that will remain active
     Ipv4Address serverAddress;
     bool serverAddressFound = false;
@@ -253,7 +253,7 @@ int main(int argc, char *argv[])
     return 1;
     }
 
-    // Find the physical link selected for the second failure
+    // Find the physical link selected for the second failure  
     NetDeviceContainer secondFailureLink;
     bool secondFailureLinkFound = false;
 
@@ -267,7 +267,7 @@ int main(int argc, char *argv[])
         secondFailureLinkFound = true;
         break;
         }
-    }
+    } 
 
     // Stop if the second requested failure link does not exist
     if (!secondFailureLinkFound){
@@ -399,7 +399,7 @@ Simulator::Schedule(
     auto tuple = classifier->FindFlow(flow.first);
     if (tuple.destinationPort != 9){
     continue;
-    }
+    }  
 
     cout << "Flow " << flow.first << ": "
      << tuple.sourceAddress << " -> "
@@ -443,7 +443,7 @@ Simulator::Schedule(
             << throughputMbps << "\n";
 }
 
-
+    
 dataset.close();
     monitor->SerializeToXmlFile(
     "first-network-flowmon.xml",

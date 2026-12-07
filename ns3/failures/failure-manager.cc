@@ -75,80 +75,76 @@ void FailLink(
     }
 
     // The second node in the path is the next hop
-    uint32_t nextHop = path[1];
+uint32_t nextHop = path[1];
 
-    // Find the physical link connecting the source to the selected next hop
-    const LinkInfo* selectedLink = nullptr;
+// Find the physical link connecting the source to the selected next hop
+LinkInfo* selectedLink = nullptr;
 
-    for (const auto& candidate : *links)
+for (auto& link : *links)
+{
+    if ((link.nodeA == sourceNode && link.nodeB == nextHop) ||
+        (link.nodeB == sourceNode && link.nodeA == nextHop))
     {
-        if ((candidate.nodeA == sourceNode &&
-             candidate.nodeB == nextHop) ||
-            (candidate.nodeA == nextHop &&
-             candidate.nodeB == sourceNode))
-        {
-            selectedLink = &candidate;
-            break;
-        }
+        selectedLink = &link;
+        break;
     }
+}
 
-    // Stop if the required outgoing link cannot be found
-    if (selectedLink == nullptr)
-    {
-        cout << "ERROR: Link to selected next hop was not found!"
-             << endl;
-        return;
-    }
+if (selectedLink == nullptr)
+{
+    cout << "ERROR: Selected next-hop link not found!" << endl;
+    return;
+}
 
-    // Determine which device and IP interface belong to the source node
-    uint32_t sourceIndex =
-        (selectedLink->nodeA == sourceNode) ? 0 : 1;
+// Determine which device and interface belong to the source
+uint32_t sourceIndex =
+    (selectedLink->nodeA == sourceNode) ? 0 : 1;
 
-    uint32_t nextHopIndex = 1 - sourceIndex;
+uint32_t nextHopIndex = 1 - sourceIndex;
 
-    // Get the IPv4 object of the source node
-    Ptr<Ipv4> ipv4Source =
-        nodes.Get(sourceNode)->GetObject<Ipv4>();
+// Get the source node's IPv4 interface
+Ptr<Ipv4> sourceIpv4 =
+    nodes.Get(sourceNode)->GetObject<Ipv4>();
 
-    // Find the outgoing interface on the source node
-    uint32_t newInterface =
-        ipv4Source->GetInterfaceForDevice(
-            selectedLink->devices.Get(sourceIndex)
-        );
-
-    // Get the gateway IP address of the next-hop node
-    Ipv4Address gateway =
-        selectedLink->interfaces.GetAddress(nextHopIndex);
-
-    // Access the static routing table of the source node
-    Ipv4StaticRoutingHelper routingHelper;
-
-    Ptr<Ipv4StaticRouting> staticSource =
-        routingHelper.GetStaticRouting(ipv4Source);
-
-    // Remove the previous host route to the destination
-    for (uint32_t i = staticSource->GetNRoutes(); i > 0; )
-    {
-        --i;
-
-        Ipv4RoutingTableEntry route =
-            staticSource->GetRoute(i);
-
-        if (route.IsHost() && route.GetDest() == destination)
-        {
-            staticSource->RemoveRoute(i);
-            break;
-        }
-    }
-
-    // Install a new route through the next hop selected by Dijkstra
-    staticSource->AddHostRouteTo(
-        destination,
-        gateway,
-        newInterface
+int32_t interfaceIndex =
+    sourceIpv4->GetInterfaceForDevice(
+        selectedLink->devices.Get(sourceIndex)
     );
 
-    // Display every node in the complete selected route
+if (interfaceIndex < 0)
+{
+    cout << "ERROR: Source interface not found!" << endl;
+    return;
+}
+
+// Get the next hop's IP address
+Ipv4Address gateway =
+    selectedLink->interfaces.GetAddress(nextHopIndex);
+
+// Install the Dijkstra-selected next-hop route
+Ipv4StaticRoutingHelper routingHelper;
+
+Ptr<Ipv4StaticRouting> staticRouting =
+    routingHelper.GetStaticRouting(sourceIpv4);
+
+for (int32_t i = staticRouting->GetNRoutes() - 1; i >= 0; i--)
+{
+    Ipv4RoutingTableEntry route = staticRouting->GetRoute(i);
+
+    if (route.IsHost() && route.GetDest() == destination)
+    {
+        staticRouting->RemoveRoute(i);
+    }
+}
+
+staticRouting->AddHostRouteTo(
+    destination,
+    gateway,
+    static_cast<uint32_t>(interfaceIndex)
+);
+
+cout << "Installed next hop: Node " << sourceNode
+     << " -> Node " << nextHop << endl;
     cout << "Dijkstra routing updated: ";
 
     for (size_t i = 0; i < path.size(); i++)
