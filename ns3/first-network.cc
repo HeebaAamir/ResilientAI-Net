@@ -31,13 +31,13 @@ int main(int argc, char *argv[])
     double degradationInterval = 1.0;
 
     // Endpoints of the link that will fail
-    uint32_t failureNodeA = 0;
-    uint32_t failureNodeB = 1;
+    uint32_t failureNodeA = 6;
+    uint32_t failureNodeB = 10;
 
     // Endpoints and time for the second link failure
     double secondFailureTime = 7.0;
-    uint32_t secondFailureNodeA = 0;
-    uint32_t secondFailureNodeB = 2;
+    uint32_t secondFailureNodeA = 6;
+    uint32_t secondFailureNodeB = 11;
 
     uint32_t degradationSteps = 3;
     uint32_t initialDelayMs = 5;
@@ -47,7 +47,7 @@ int main(int argc, char *argv[])
 
     // Configure the traffic endpoints
     uint32_t sourceNode = 0;
-    uint32_t destinationNode = 5;
+    uint32_t destinationNode = 14;
 
     // Time between consecutive UDP packets
     double trafficInterval = 0.1;
@@ -122,7 +122,7 @@ int main(int argc, char *argv[])
     LogComponentEnable("UdpEchoClientApplication", LOG_LEVEL_INFO);
     
     // Configure the number of nodes and traffic endpoints
-    uint32_t numNodes = 6;
+    uint32_t numNodes = 15;
 
     // Validate the selected traffic endpoints
     if (sourceNode >= numNodes ||
@@ -386,7 +386,7 @@ Simulator::Schedule(
 
     Simulator::Stop(Seconds(simulationEndTime + 1.0));
 
-    cout << "Starting 6-node network simulation..." << endl;
+    cout << "Starting 15-node network simulation..." << endl;
 
     Simulator::Run();
     monitor->CheckForLostPackets();
