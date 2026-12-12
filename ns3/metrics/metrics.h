@@ -36,7 +36,13 @@ void CollectMetrics(
 void CollectLinkMetrics(
     std::vector<LinkInfo>* links,
     uint32_t runId,
-    double simulationEndTime
+    double simulationEndTime,
+    double failureTime,
+    uint32_t failureNodeA,
+    uint32_t failureNodeB,
+    double secondFailureTime,
+    uint32_t secondFailureNodeA,
+    uint32_t secondFailureNodeB
 );
 
 uint32_t GetNextRunId(const std::string& filename);

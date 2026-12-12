@@ -325,16 +325,13 @@ int main(int argc, char *argv[])
 
     bool controllerConnected = controller.Connect();
 
-    if (controllerConnected)
-    {
+    if (controllerConnected){
     cout << "Python AI controller connected successfully!"
          << endl;
-}
-else
-{
+    }else{
     cout << "Python AI controller unavailable. "
          << "Dijkstra fallback will be used." << endl;
-}
+    }
 
     // Configure routing metrics for every physical link
     for (const auto& link : links){
@@ -376,6 +373,37 @@ else
     clientApp.Start(Seconds(2.0));
     clientApp.Stop(Seconds(simulationEndTime));
 
+    // Install lightweight direct-link probes on all 30 physical links.
+    // Each link gets its own UDP echo server and client.
+    for (uint32_t i = 0; i < links.size(); ++i)
+    {
+        uint16_t probePort = 10000 + i;
+
+        UdpEchoServerHelper probeServer(probePort);
+        ApplicationContainer probeServerApp =
+            probeServer.Install(nodes.Get(links[i].nodeB));
+
+        probeServerApp.Start(Seconds(1.5));
+        probeServerApp.Stop(Seconds(simulationEndTime));
+
+        Ipv4Address probeAddress =
+            links[i].interfaces.GetAddress(1);
+
+        UdpEchoClientHelper probeClient(probeAddress, probePort);
+        probeClient.SetAttribute("MaxPackets", UintegerValue(10000));
+        probeClient.SetAttribute("Interval", TimeValue(Seconds(0.2)));
+        probeClient.SetAttribute("PacketSize", UintegerValue(256));
+
+        ApplicationContainer probeClientApp =
+            probeClient.Install(nodes.Get(links[i].nodeA));
+
+        probeClientApp.Start(Seconds(2.1));
+        probeClientApp.Stop(Seconds(simulationEndTime));
+    }
+
+    cout << "Installed direct-link probes on "
+         << links.size() << " physical links." << endl;
+
     // 9. Run simulation
     FlowMonitorHelper flowmon;
     Ptr<FlowMonitor> monitor = flowmon.InstallAll();
@@ -383,7 +411,8 @@ else
     Ptr<Ipv4FlowClassifier> classifier = DynamicCast<Ipv4FlowClassifier>(flowmon.GetClassifier());
 
     // Assign a unique ID to this simulation execution
-    uint32_t runId = GetNextRunId("multi_failure_dataset_v3.csv");
+    uint32_t runId =
+    GetNextRunId("resilientai_15node_dataset.csv");
     cout << "Dataset run ID: " << runId << endl;
 
     // Gradually degrade the Node 0 - Node 1 link
@@ -405,6 +434,45 @@ Simulator::Schedule(Seconds(failureTime),&FailLink, nodes, failureLink, &links, 
 
 // Schedule the 2nd link failure
 Simulator::Schedule(Seconds(secondFailureTime), &FailLink, nodes, secondFailureLink, &links, graph, secondFailureNodeA, secondFailureNodeB, sourceNode, destinationNode, serverAddress);
+
+// Initial AI route selection
+Simulator::Schedule(
+    Seconds(2.1),
+    &RunAiRouting,
+    nodes,
+    &links,
+    graph,
+    sourceNode,
+    destinationNode,
+    serverAddress,
+    &controller
+);
+
+// AI route recalculation after first failure
+Simulator::Schedule(
+    Seconds(failureTime + 0.01),
+    &RunAiRouting,
+    nodes,
+    &links,
+    graph,
+    sourceNode,
+    destinationNode,
+    serverAddress,
+    &controller
+);
+
+// AI route recalculation after second failure
+Simulator::Schedule(
+    Seconds(secondFailureTime + 0.01),
+    &RunAiRouting,
+    nodes,
+    &links,
+    graph,
+    sourceNode,
+    destinationNode,
+    serverAddress,
+    &controller
+);
 
 // Start collecting metrics at 2 seconds
     Simulator::Schedule(
@@ -430,7 +498,13 @@ Simulator::Schedule(
     &CollectLinkMetrics,
     &links,
     runId,
-    simulationEndTime
+    simulationEndTime,
+    failureTime,
+    failureNodeA,
+    failureNodeB,
+    secondFailureTime,
+    secondFailureNodeA,
+    secondFailureNodeB
 );
 
     Simulator::Stop(Seconds(simulationEndTime + 1.0));
