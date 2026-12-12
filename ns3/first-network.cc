@@ -1,4 +1,9 @@
+#include "failures/failure-manager.h"
 #include "ns3/core-module.h"
+#include "routing/dijkstra.h"
+#include "network/topology.h"
+#include "metrics/metrics.h"
+#include "network/network-types.h"
 #include "ns3/network-module.h"
 #include "ns3/internet-module.h"
 #include "ns3/point-to-point-module.h"
@@ -6,279 +11,137 @@
 #include "ns3/ipv4-global-routing-helper.h"
 #include "ns3/flow-monitor-module.h"
 #include "ns3/ipv4-static-routing-helper.h"
+#include "routing/ai-routing.h"
+#include "controller/controller-client.h"
 #include <fstream>
 #include <vector>
 #include <memory>
 #include <climits>
 #include <algorithm>
 #include <map>
+#include <sstream>
 
 using namespace std;
 using namespace ns3;
 NS_LOG_COMPONENT_DEFINE("FirstNetwork");
-
-void AddEdge(vector<vector<int>>& graph, int u, int v, int weight)
+void RunAiRouting(
+    NodeContainer nodes,
+    vector<LinkInfo>* links,
+    shared_ptr<vector<vector<int>>> graph,
+    uint32_t sourceNode,
+    uint32_t destinationNode,
+    Ipv4Address destination,
+    ControllerClient* controller
+)
 {
-    graph[u][v] = weight;
-    graph[v][u] = weight;
-}
+    if (controller == nullptr)
+        return;
 
-vector <int> dijkstra(vector<vector<int>> graph, int src)
-{
-    int V = graph.size();
+    cout << "\n--- Running AI routing ---" << endl;
 
-    // Stores the shortest distance discovered from source to each node
-    // Initially all distances are infinity (INT_MAX)
-    vector<int> dist(V, INT_MAX);
-
-    // Tracks whether the shortest distance to a node is finalized
-    // Initially, no node has been visited
-    vector<bool> visited(V, false);
-
-    // Stores the previous node in the shortest path
-    // Initially, every node has no known parent
-    vector<int> parent(V, -1);
-
-    // Distance of source node to itself is alwayss 0
-    dist[src] = 0;
-
-
-    // Repeat until we have processed all possible nodes
-    for (int count = 0; count < V - 1; count++)
-    {
-        // Stores the node with the smallest unvisited distance
-        int u = -1;
-
-        // Search for the unvisited node with minimum distance
-        for (int i = 0; i < V; i++)
-        {
-            if (!visited[i] &&
-                (u == -1 || dist[i] < dist[u]))
-            {
-                u = i;
-            }
-        }
-
-        // Stop if no reachable unvisited node remains
-        if (u == -1 || dist[u] == INT_MAX)
-            break;
-
-        // Mark the selected node as visited
-        visited[u] = true;
-
-        // Examine every possible neighbor of the selected node
-        for (int v = 0; v < V; v++)
-        {
-            // Check whether an edge exists and the neighbor is unvisited
-            if (graph[u][v] != 0 && !visited[v])
-            {
-                // Calculate the distance through the current node
-                int newDist = dist[u] + graph[u][v];
-
-                // If this route is shorter, update the distance
-                if (newDist < dist[v])
-                {
-                    dist[v] = newDist;
-
-                    // Remember how we reached this neighbor
-                    parent[v] = u;
-                }
-            }
-        }
-
-    }
-
-    // Check to see if the destination is unreachable
-    // prevents program to take a path that doesn't exist
-    if (dist[V - 1] == INT_MAX){
-    cout << "Destination is unreachable" << endl;
-    // returning an empty array/vector if node is unreachable
-    return{};
-    }
-    // Print the shortest distance to the destination 
-    cout << "Shortest distance: " << dist[V - 1] << endl;
-
-
-    // Store the shortest path
-    vector<int> path;
-
-    // Follow parent pointers backwards, starting from destination
-    for (int node = V - 1; node != -1; node = parent[node])
-    {
-        path.push_back(node);
-    }
-
-    reverse(path.begin(), path.end());
-    return path;
-
-    // Print the path in the correct direction
-    cout << "Shortest path: ";
-
-    for (int i = path.size() - 1; i >= 0; i--)
-    {
-        cout << path[i];
-
-        if (i != 0)
-            cout << " -> ";
-    }
-
-    cout << endl;
-}
-
-void FailLink(NodeContainer nodes, NetDeviceContainer link, NetDeviceContainer d02, Ipv4InterfaceContainer i02, shared_ptr<vector<vector<int>>> graph)
-{
-    Ptr<Ipv4> ipv4Node0 = nodes.Get(0)->GetObject<Ipv4>();
-    Ptr<Ipv4> ipv4Node1 = nodes.Get(1)->GetObject<Ipv4>();
-
-    uint32_t interface0 =
-        ipv4Node0->GetInterfaceForDevice(link.Get(0));
-
-    uint32_t interface1 =
-        ipv4Node1->GetInterfaceForDevice(link.Get(1));
-
-    ipv4Node0->SetDown(interface0);
-    ipv4Node1->SetDown(interface1);
-
-    cout << "\nLINK FAILURE: Node 0 - Node 1 at " << Simulator::Now().GetSeconds() << " seconds\n";
-
-    // Remove the failed link from our Dijkstra graph
-    (*graph)[0][1] = 0;
-    (*graph)[1][0] = 0;
-    vector <int> path = dijkstra(*graph, 0);
-    int nextHop = path[1];
-
-    // Access Node 0's static routing table
-Ipv4StaticRoutingHelper routingHelper;
-Ptr<Ipv4StaticRouting> static0 =
-    routingHelper.GetStaticRouting(ipv4Node0);
-
-// Remove the old route to Node 3
-Ipv4Address destination("10.1.2.2");
-
-for (uint32_t i = static0->GetNRoutes(); i > 0; )
-{
-    --i;
-    Ipv4RoutingTableEntry route = static0->GetRoute(i);
-
-    if (route.IsHost() && route.GetDest() == destination)
-    {
-        static0->RemoveRoute(i);
-        break;
-    }
-}
-
-// Install the route selected by Dijkstra
-if (nextHop == 2)
-{
-    uint32_t newInterface =
-        ipv4Node0->GetInterfaceForDevice(d02.Get(0));
-
-    static0->AddHostRouteTo(
+    bool success = InstallAiRoutes(
+        nodes,
+        links,
+        graph,
+        sourceNode,
+        destinationNode,
         destination,
-        i02.GetAddress(1),
-        newInterface
+        *controller
     );
 
-    cout << "Dijkstra routing updated: Node 0 -> Node 2 -> Node 3"
-         << endl;
-}
-
-    Ipv4GlobalRoutingHelper::RecomputeRoutingTables();
-
-    
-}
-
-void CollectMetrics(Ptr<FlowMonitor> monitor,Ptr<Ipv4FlowClassifier> classifier, double failureTime){
-    auto flowStats = monitor->GetFlowStats();
-    static map<FlowId, FlowMonitor::FlowStats> previousStats;
-
-    for (const auto &flow : flowStats){
-    auto stats = flow.second;
-    auto tuple = classifier->FindFlow(flow.first);
-
-    if (tuple.destinationPort != 9){
-        continue;
+    if (!success)
+    {
+        cerr << "AI routing failed. Existing routes will be retained."
+             << endl;
     }
-    auto previous = previousStats[flow.first];
-
-    uint64_t txPackets = stats.txPackets - previous.txPackets;
-    uint64_t rxPackets = stats.rxPackets - previous.rxPackets;
-    uint64_t rxBytes = stats.rxBytes - previous.rxBytes;
-    Time delay = stats.delaySum - previous.delaySum;
-
-    double pdr = txPackets > 0 ? (double)rxPackets / txPackets * 100.0 : 0.0;
-
-    double avgDelayMs = rxPackets > 0 ? delay.GetSeconds() / rxPackets * 1000.0 : 0.0;
-
-    double throughputMbps = rxBytes * 8.0 / 1000000.0;
-
-    double sampleTime = Simulator::Now().GetSeconds();
-
-    int futureFailure =(failureTime > sampleTime && failureTime <= sampleTime + 2.0) ? 1 : 0;
-
-    bool fileExists =
-    ifstream("time_window_dataset.csv").good();
-
-    ofstream dataset("time_window_dataset.csv", ios::app);
-
-    if (!fileExists){
-    dataset << "sampleTime,txPackets,rxPackets,rxBytes,"
-            << "pdr,avgDelayMs,throughputMbps,futureFailure,failureTime\n";
 }
 
-dataset << sampleTime << ","
-        << txPackets << ","
-        << rxPackets << ","
-        << rxBytes << ","
-        << pdr << ","
-        << avgDelayMs << ","
-        << throughputMbps << ","
-        << futureFailure << ","
-        << failureTime << "\n";
-
-    previousStats[flow.first] = stats;
-
-    }
-    if (Simulator::Now().GetSeconds() < 12.0){
-    Simulator::Schedule(
-        Seconds(1.0),
-        &CollectMetrics,
-        monitor,
-        classifier,
-        failureTime
-    );
-}
-}
-
-void ChangeLinkDelay(NetDeviceContainer link, Time newDelay)
-{
-    Ptr<PointToPointChannel> channel =
-        DynamicCast<PointToPointChannel>(
-            link.Get(0)->GetChannel()
-        );
-
-    channel->SetAttribute("Delay", TimeValue(newDelay));
-
-    cout << "Link delay changed to "
-         << newDelay.GetMilliSeconds() << " ms at "
-         << Simulator::Now().GetSeconds() << " seconds"
-         << endl;
-}
 
 int main(int argc, char *argv[])
 {
     //setting a default value for time after which failure will occur
     double failureTime = 5.0;
+    double degradationInterval = 1.0;
+
+    // Endpoints of the link that will fail
+    uint32_t failureNodeA = 6;
+    uint32_t failureNodeB = 10;
+
+    // Endpoints and time for the second link failure
+    double secondFailureTime = 7.0;
+    uint32_t secondFailureNodeA = 6;
+    uint32_t secondFailureNodeB = 11;
+
+    uint32_t degradationSteps = 3;
+    uint32_t initialDelayMs = 5;
+    uint32_t delayIncrementMs = 5;
+    // How long the simulation continues after the link fails
+    double postFailureDuration = 5.0;
+
+    // Configure the traffic endpoints
+    uint32_t sourceNode = 0;
+    uint32_t destinationNode = 14;
+
+    // Time between consecutive UDP packets
+    double trafficInterval = 0.1;
+
+    // Configure the random seed and independent simulation run.
+    uint32_t seed = 1;
+    uint64_t runNumber = 1;
+
     // introducing cmd arguments to change time to showcase real time dynamic failures
     CommandLine cmd;
+    // Allow each simulation to use a reproducible seed and run number.
+    cmd.AddValue("seed", "Random number generator seed", seed);
+    cmd.AddValue("runNumber", "Independent random number generator run", runNumber);
     cmd.AddValue("failureTime", "Time at which the link fails", failureTime);
+    cmd.AddValue("degradationInterval", "Interval between degradation events",degradationInterval);
+    cmd.AddValue("failureNodeA", "First endpoint of the failing link", failureNodeA);
+    cmd.AddValue("failureNodeB", "Second endpoint of the failing link", failureNodeB);
+    cmd.AddValue("degradationSteps", "Number of degradation events", degradationSteps);
+    cmd.AddValue("initialDelayMs", "Initial degraded link delay", initialDelayMs);
+    cmd.AddValue("delayIncrementMs", "Delay increase at each step", delayIncrementMs);
+    // Allow the traffic endpoints to be selected from the command line
+    cmd.AddValue("sourceNode", "Source node for network traffic", sourceNode);
+    cmd.AddValue("destinationNode", "Destination node for network traffic", destinationNode);
+    cmd.AddValue("trafficInterval", "Time between consecutive UDP packets", trafficInterval);
+    cmd.AddValue("secondFailureTime", "Time at which the second link fails", secondFailureTime);
+    cmd.AddValue("secondFailureNodeA", "First endpoint of the second failing link", secondFailureNodeA);
+    cmd.AddValue("secondFailureNodeB", "Second endpoint of the second failing link", secondFailureNodeB);
     cmd.Parse(argc, argv);
-    auto graph = make_shared<vector<vector<int>>>(4, vector<int>(4, 0));
 
-    AddEdge(*graph, 0, 1, 1);
-    AddEdge(*graph, 1, 3, 1);
-    AddEdge(*graph, 0, 2, 10);
-    AddEdge(*graph, 2, 3, 10);
+    // Apply the selected seed and independent run number before simulation.
+    RngSeedManager::SetSeed(seed);
+    RngSeedManager::SetRun(runNumber);
+    cout << "Random seed: " << seed << " | Random run: " << runNumber << endl;
+    
+    double simulationEndTime = secondFailureTime + postFailureDuration;
+
+    // Validating simulation parameters before starting
+    if (failureTime <= 0 ||
+    degradationInterval <= 0 ||
+    degradationSteps == 0 ||
+    postFailureDuration <= 0 ||
+    initialDelayMs == 0 ||
+    delayIncrementMs == 0) {
+
+    cerr << "ERROR: Invalid simulation parameters!" << endl;
+    return 1;
+    }
+
+    // Ensureingall degradation events happen before the failure
+    if (failureTime <= degradationInterval * degradationSteps) {
+    cerr << "ERROR: Failure time is too early for the degradation schedule!"
+         << endl;
+    return 1;
+    }
+
+    // Ensure the second failure occurs after the first
+    if (secondFailureTime <= failureTime){
+    cerr << "ERROR: Second failure must occur after the first!"
+         << endl;
+    return 1;
+    }
 
 
     bool fileExists = ifstream("network_dataset.csv").good();
@@ -290,107 +153,228 @@ int main(int argc, char *argv[])
 
     LogComponentEnable("UdpEchoServerApplication", LOG_LEVEL_INFO);
     LogComponentEnable("UdpEchoClientApplication", LOG_LEVEL_INFO);
-    // 1. Create four nodes
+    
+    // Configure the number of nodes and traffic endpoints
+    uint32_t numNodes = 15;
+
+    // Validate the selected traffic endpoints
+    if (sourceNode >= numNodes ||
+    destinationNode >= numNodes ||
+    sourceNode == destinationNode){
+    cerr << "ERROR: Invalid source or destination node!" << endl;
+    return 1;
+    }
+
+    // Validate the selected failure link endpoints
+    if (failureNodeA >= numNodes || failureNodeB >= numNodes || failureNodeA == failureNodeB){
+    cerr << "ERROR: Invalid failure link endpoints!" << endl;
+    return 1;
+    }
+
+    // Validate the second failure link endpoints
+    if (secondFailureNodeA >= numNodes || secondFailureNodeB >= numNodes || secondFailureNodeA == secondFailureNodeB){
+    cerr << "ERROR: Invalid second failure link endpoints!" << endl;
+    return 1;
+    }
+
+    // Prevent the same link from failing twice
+    if ((failureNodeA == secondFailureNodeA &&
+     failureNodeB == secondFailureNodeB) ||
+    (failureNodeA == secondFailureNodeB &&
+     failureNodeB == secondFailureNodeA)){
+    cerr << "ERROR: Both failures cannot target the same link!" << endl;
+    return 1;
+    }
+
+    vector<LinkSpec> topology = CreateDefaultTopology();
+
     NodeContainer nodes;
-    nodes.Create(4);
+    vector<LinkInfo> links;
 
-    // 2. Configure point-to-point links
-    PointToPointHelper p2p;
-    p2p.SetDeviceAttribute("DataRate", StringValue("5Mbps"));
-    p2p.SetChannelAttribute("Delay", StringValue("2ms"));
+     InstallTopology(numNodes, topology, nodes, links);
 
-    // 3. p2p helper pointer installs nodes 13,02 and 23
-    NetDeviceContainer d13 = p2p.Install(nodes.Get(1), nodes.Get(3));
-    NetDeviceContainer d02 = p2p.Install(nodes.Get(0), nodes.Get(2));
-    NetDeviceContainer d23 = p2p.Install(nodes.Get(2), nodes.Get(3));
+     // Attach packet monitoring callbacks
+    for (uint32_t i = 0; i < links.size(); i++){
+    NetDeviceContainer devices = links[i].devices;
 
-    PointToPointHelper p2p01;
-    p2p01.SetDeviceAttribute("DataRate", StringValue("5Mbps"));
-    p2p01.SetChannelAttribute("Delay", StringValue("2ms"));
+    Ptr<PointToPointNetDevice> deviceA =
+        DynamicCast<PointToPointNetDevice>(devices.Get(0));
 
-    // p2p01 helper pointer installs 01 node
-    NetDeviceContainer d01 = p2p01.Install(nodes.Get(0), nodes.Get(1));
+    Ptr<PointToPointNetDevice> deviceB =
+        DynamicCast<PointToPointNetDevice>(devices.Get(1));
 
-    // 4. Install the Internet stack
-    InternetStackHelper internet;
-    internet.Install(nodes);
+    deviceA->TraceConnectWithoutContext("MacTx", MakeBoundCallback(&LinkTx, i));
+    deviceB->TraceConnectWithoutContext("MacTx", MakeBoundCallback(&LinkTx, i));
 
-    // 5. Assign IP addresses
-    Ipv4AddressHelper address;
+    deviceA->TraceConnectWithoutContext("MacRx", MakeBoundCallback(&LinkRx, i));
+    deviceB->TraceConnectWithoutContext("MacRx", MakeBoundCallback(&LinkRx, i));
 
-    address.SetBase("10.1.1.0", "255.255.255.0");
-    Ipv4InterfaceContainer i01 = address.Assign(d01);
+    deviceA->TraceConnectWithoutContext("PhyRxDrop", MakeBoundCallback(&LinkDrop, i));
+    deviceB->TraceConnectWithoutContext("PhyRxDrop", MakeBoundCallback(&LinkDrop, i));
 
-    address.SetBase("10.1.2.0", "255.255.255.0");
-    Ipv4InterfaceContainer i13 = address.Assign(d13);
+    deviceA->GetQueue()->TraceConnectWithoutContext("Drop", MakeBoundCallback(&LinkQueueDrop, i));
+    deviceB->GetQueue()->TraceConnectWithoutContext("Drop", MakeBoundCallback(&LinkQueueDrop, i));
+}
+    
+    // Find a destination IP address on a link that will remain active
+    Ipv4Address serverAddress;
+    bool serverAddressFound = false;
 
-    address.SetBase("10.1.3.0", "255.255.255.0");
-    Ipv4InterfaceContainer i02 = address.Assign(d02);
+    for (const auto& link : links){
+    // Check whether this link is scheduled for the first failure
+    bool firstFailureLink =
+        (link.nodeA == failureNodeA && link.nodeB == failureNodeB) ||
+        (link.nodeA == failureNodeB && link.nodeB == failureNodeA);
 
-    address.SetBase("10.1.4.0", "255.255.255.0");
-    Ipv4InterfaceContainer i23 = address.Assign(d23);
+    // Check whether this link is scheduled for the second failure
+    bool secondFailureLink =
+        (link.nodeA == secondFailureNodeA &&
+         link.nodeB == secondFailureNodeB) ||
+        (link.nodeA == secondFailureNodeB &&
+         link.nodeB == secondFailureNodeA);
 
-    // 6. Make Path B less preferable so traffic initially uses Path A
-Ptr<Ipv4> ipv4Node0 = nodes.Get(0)->GetObject<Ipv4>();
-Ptr<Ipv4> ipv4Node2 = nodes.Get(2)->GetObject<Ipv4>();
+    // Skip links that are scheduled to fail
+    if (firstFailureLink || secondFailureLink)
+    {
+        continue;
+    }
 
-uint32_t interface02 = ipv4Node0->GetInterfaceForDevice(d02.Get(0));
-uint32_t interface23 = ipv4Node2->GetInterfaceForDevice(d23.Get(0));
+    // Select an active interface belonging to the destination
+    if (link.nodeA == destinationNode)
+    {
+        serverAddress = link.interfaces.GetAddress(0);
+        serverAddressFound = true;
+        break;
+    }
 
-ipv4Node0->SetMetric(interface02, 10);
-ipv4Node2->SetMetric(interface23, 10);
+    if (link.nodeB == destinationNode)
+    {
+        serverAddress = link.interfaces.GetAddress(1);
+        serverAddressFound = true;
+        break;
+    }
+}
 
-// Calculate routing tables
-Ipv4GlobalRoutingHelper::PopulateRoutingTables();
+    // Stop if no surviving destination interface was found
+    if (!serverAddressFound)
+    {
+        cerr << "ERROR: No active destination interface found!" << endl;
+        return 1;
+    }
 
-Ipv4StaticRoutingHelper routingHelper;
+    // Find the physical link selected for failure
+    NetDeviceContainer failureLink;
+    bool failureLinkFound = false;
 
-Ptr<Ipv4StaticRouting> static0 =
-    routingHelper.GetStaticRouting(nodes.Get(0)->GetObject<Ipv4>());
+    for (const auto& link : links){
+    // Check both endpoint orders because links are undirected
+    if ((link.nodeA == failureNodeA &&
+         link.nodeB == failureNodeB) ||
+        (link.nodeA == failureNodeB &&
+         link.nodeB == failureNodeA)){
+        failureLink = link.devices;
+        failureLinkFound = true;
+        break;
+        }
+    }
 
-Ptr<Ipv4StaticRouting> static2 =
-    routingHelper.GetStaticRouting(nodes.Get(2)->GetObject<Ipv4>());
+    // Stop if the requested failure link does not exist
+    if (!failureLinkFound)
+    {
+    cerr << "ERROR: Selected failure link does not exist in topology!"
+         << endl;
+    return 1;
+    }
 
-Ptr<Ipv4StaticRouting> static3 =
-    routingHelper.GetStaticRouting(nodes.Get(3)->GetObject<Ipv4>());
+    // Find the physical link selected for the second failure  
+    NetDeviceContainer secondFailureLink;
+    bool secondFailureLinkFound = false;
 
-// Get interface indices
-uint32_t if01 = nodes.Get(0)->GetObject<Ipv4>()->GetInterfaceForDevice(d01.Get(0));
-uint32_t if13 = nodes.Get(3)->GetObject<Ipv4>()->GetInterfaceForDevice(d13.Get(1));
-uint32_t if23Node2 = nodes.Get(2)->GetObject<Ipv4>()->GetInterfaceForDevice(d23.Get(0));
-uint32_t if23Node3 = nodes.Get(3)->GetObject<Ipv4>()->GetInterfaceForDevice(d23.Get(1));
+    for (const auto& link : links){
+    // Check both endpoint orders because links are undirected
+    if ((link.nodeA == secondFailureNodeA &&
+         link.nodeB == secondFailureNodeB) ||
+        (link.nodeA == secondFailureNodeB &&
+         link.nodeB == secondFailureNodeA)){
+        secondFailureLink = link.devices;
+        secondFailureLinkFound = true;
+        break;
+        }
+    } 
 
-// Node 0 -> Node 3, initially through Node 1
-static0->AddHostRouteTo(i13.GetAddress(1), i01.GetAddress(1), if01);
+    // Stop if the second requested failure link does not exist
+    if (!secondFailureLinkFound){
+    cerr << "ERROR: Second failure link does not exist in topology!"
+         << endl;
+    return 1;
+    }
 
-// Node 3 -> Node 0, return through Node 1
-static3->AddHostRouteTo(i01.GetAddress(0), i13.GetAddress(0), if13);
+    // Create an adjacency matrix using the total number of network nodes
+    auto graph = make_shared<vector<vector<int>>>(
+    nodes.GetN(),
+    vector<int>(nodes.GetN(), 0)
+    );
 
-// Node 2 -> Node 3, needed for the alternate path
-static2->AddHostRouteTo(i13.GetAddress(1), i23.GetAddress(1), if23Node2);
+    // Build the graph using the registered physical links
+    for (const auto& link : links){
+    AddEdge(*graph, link.nodeA, link.nodeB, link.weight);
+    }
 
-// Node 3 -> Node 0's alternate address, through Node 2
-static3->AddHostRouteTo(i02.GetAddress(0), i23.GetAddress(0), if23Node3);
+    // Connect to the persistent Python AI controller
+    ControllerClient controller;
 
+    bool controllerConnected = controller.Connect();
+
+    if (controllerConnected)
+    {
+    cout << "Python AI controller connected successfully!"
+         << endl;
+}
+else
+{
+    cout << "Python AI controller unavailable. "
+         << "Dijkstra fallback will be used." << endl;
+}
+
+    // Configure routing metrics for every physical link
+    for (const auto& link : links){
+    // Get the IPv4 objects of both connected nodes
+    Ptr<Ipv4> ipv4A = nodes.Get(link.nodeA)->GetObject<Ipv4>();
+
+    Ptr<Ipv4> ipv4B = nodes.Get(link.nodeB)->GetObject<Ipv4>();
+
+    // Find the interface belonging to this link on each node
+    uint32_t interfaceA = ipv4A->GetInterfaceForDevice(link.devices.Get(0));
+
+    uint32_t interfaceB = ipv4B->GetInterfaceForDevice(link.devices.Get(1));
+
+    // Apply the link's routing weight at both endpoints
+    ipv4A->SetMetric(interfaceA, link.weight);
+    ipv4B->SetMetric(interfaceB, link.weight);
+    }
+
+    // Calculate routing tables using the configured metrics
+    Ipv4GlobalRoutingHelper::PopulateRoutingTables();
 
     // 7. Install UDP Echo Server on Node 3
     UdpEchoServerHelper server(9);
-    ApplicationContainer serverApp = server.Install(nodes.Get(3));
+    ApplicationContainer serverApp = server.Install(nodes.Get(destinationNode));
 
     serverApp.Start(Seconds(1.0));
-    serverApp.Stop(Seconds(12.0));
+    serverApp.Stop(Seconds(simulationEndTime));
 
     // 8. Install UDP Echo Client on Node 0
-    UdpEchoClientHelper client(i13.GetAddress(1), 9);
+    UdpEchoClientHelper client(serverAddress, 9);
 
-    client.SetAttribute("MaxPackets", UintegerValue(10));
-    client.SetAttribute("Interval", TimeValue(Seconds(1.0)));
+    // Generate more frequent traffic for meaningful network measurements
+    client.SetAttribute("MaxPackets", UintegerValue(10000));
+    client.SetAttribute("Interval", TimeValue(Seconds(trafficInterval)));
     client.SetAttribute("PacketSize", UintegerValue(1024));
 
-    ApplicationContainer clientApp = client.Install(nodes.Get(0));
+    ApplicationContainer clientApp = client.Install(nodes.Get(sourceNode));
 
     clientApp.Start(Seconds(2.0));
-    clientApp.Stop(Seconds(12.0));
+    clientApp.Stop(Seconds(simulationEndTime));
 
     // 9. Run simulation
     FlowMonitorHelper flowmon;
@@ -398,28 +382,60 @@ static3->AddHostRouteTo(i02.GetAddress(0), i23.GetAddress(0), if23Node3);
 
     Ptr<Ipv4FlowClassifier> classifier = DynamicCast<Ipv4FlowClassifier>(flowmon.GetClassifier());
 
+    // Assign a unique ID to this simulation execution
+    uint32_t runId = GetNextRunId("multi_failure_dataset_v3.csv");
+    cout << "Dataset run ID: " << runId << endl;
+
     // Gradually degrade the Node 0 - Node 1 link
-    Simulator::Schedule(Seconds(4.0), &ChangeLinkDelay, d01, MilliSeconds(5));
+    for (uint32_t i = 0; i < degradationSteps; i++){
+    double eventTime = failureTime -
+        (degradationSteps - i) * degradationInterval;
 
-    Simulator::Schedule( Seconds(5.0), &ChangeLinkDelay, d01, MilliSeconds(10));
+    uint32_t delayMs = initialDelayMs + i * delayIncrementMs;
 
-    Simulator::Schedule(Seconds(6.0), &ChangeLinkDelay, d01, MilliSeconds(20));
-
+    Simulator::Schedule(
+        Seconds(eventTime),
+        &ChangeLinkDelay,
+        failureLink,
+        MilliSeconds(delayMs)
+    );
+}
 // Schedule the actual link failure
-Simulator::Schedule(Seconds(failureTime),&FailLink, nodes, d01, d02, i02, graph
-);
+Simulator::Schedule(Seconds(failureTime),&FailLink, nodes, failureLink, &links, graph,failureNodeA,failureNodeB,sourceNode,destinationNode,serverAddress);
+
+// Schedule the 2nd link failure
+Simulator::Schedule(Seconds(secondFailureTime), &FailLink, nodes, secondFailureLink, &links, graph, secondFailureNodeA, secondFailureNodeB, sourceNode, destinationNode, serverAddress);
+
 // Start collecting metrics at 2 seconds
     Simulator::Schedule(
     Seconds(2.0),
     &CollectMetrics,
     monitor,
     classifier,
-    failureTime
+    failureTime,
+    failureNodeA,
+    failureNodeB,
+    secondFailureTime,
+    secondFailureNodeA,
+    secondFailureNodeB,
+    runId,
+    simulationEndTime,
+    trafficInterval
 );
 
-    Simulator::Stop(Seconds(13.0));
+// Start recording per-link metrics at 2 seconds.
+// Collect one row per physical link at each sampling interval.
+Simulator::Schedule(
+    Seconds(2.0),
+    &CollectLinkMetrics,
+    &links,
+    runId,
+    simulationEndTime
+);
 
-    cout << "Starting 4-node diamond network simulation..." << endl;
+    Simulator::Stop(Seconds(simulationEndTime + 1.0));
+
+    cout << "Starting 15-node network simulation..." << endl;
 
     Simulator::Run();
     monitor->CheckForLostPackets();
