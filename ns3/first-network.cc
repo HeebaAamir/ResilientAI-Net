@@ -52,6 +52,10 @@ int main(int argc, char *argv[])
     // Time between consecutive UDP packets
     double trafficInterval = 0.1;
 
+    // Configurable traffic volumes for normal runs and short tests.
+    uint32_t mainPackets = 10000;
+    uint32_t probePackets = 10000;
+
     // Configure the random seed and independent simulation run.
     uint32_t seed = 1;
     uint64_t runNumber = 1;
@@ -72,6 +76,8 @@ int main(int argc, char *argv[])
     cmd.AddValue("sourceNode", "Source node for network traffic", sourceNode);
     cmd.AddValue("destinationNode", "Destination node for network traffic", destinationNode);
     cmd.AddValue("trafficInterval", "Time between consecutive UDP packets", trafficInterval);
+    cmd.AddValue("mainPackets", "Number of main-flow UDP packets", mainPackets);
+    cmd.AddValue("probePackets", "Number of packets per direct-link probe", probePackets);
     cmd.AddValue("secondFailureTime", "Time at which the second link fails", secondFailureTime);
     cmd.AddValue("secondFailureNodeA", "First endpoint of the second failing link", secondFailureNodeA);
     cmd.AddValue("secondFailureNodeB", "Second endpoint of the second failing link", secondFailureNodeB);
@@ -333,7 +339,7 @@ int main(int argc, char *argv[])
     UdpEchoClientHelper client(serverAddress, 9);
 
     // Generate more frequent traffic for meaningful network measurements
-    client.SetAttribute("MaxPackets", UintegerValue(10000));
+    client.SetAttribute("MaxPackets", UintegerValue(mainPackets));
     client.SetAttribute("Interval", TimeValue(Seconds(trafficInterval)));
     client.SetAttribute("PacketSize", UintegerValue(1024));
 
@@ -359,7 +365,7 @@ int main(int argc, char *argv[])
             links[i].interfaces.GetAddress(1);
 
         UdpEchoClientHelper probeClient(probeAddress, probePort);
-        probeClient.SetAttribute("MaxPackets", UintegerValue(10000));
+        probeClient.SetAttribute("MaxPackets", UintegerValue(probePackets));
         probeClient.SetAttribute("Interval", TimeValue(Seconds(0.2)));
         probeClient.SetAttribute("PacketSize", UintegerValue(256));
 

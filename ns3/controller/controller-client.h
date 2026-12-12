@@ -35,7 +35,16 @@ public:
         uint32_t currentNode,
         uint32_t destination,
         const std::vector<NeighborInfo>& neighbors,
-        uint32_t& nextHop
+        uint32_t& nextHop,
+        uint64_t& decisionId
+    );
+
+    bool SendFeedback(
+        uint64_t decisionId,
+        uint32_t previousNode,
+        uint32_t selectedNextHop,
+        uint32_t destination,
+        bool delivered
     );
 
 private:
@@ -43,6 +52,7 @@ private:
     uint16_t m_port;
     int m_socket;
     bool m_connected;
+    uint64_t m_nextDecisionId;
 };
 
 #endif

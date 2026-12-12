@@ -166,12 +166,14 @@ bool InstallAiRoutes(
 
         // Ask the Python controller to select an available neighbor.
         uint32_t aiNextHop;
+        uint64_t aiDecisionId = 0;
 
         if (controller.GetNextHop(
                 current,
                 destinationNode,
                 neighbors,
-                aiNextHop))
+                aiNextHop,
+                aiDecisionId))
         {
             nextHop = aiNextHop;
             cout << "AI selected: Node " << current
