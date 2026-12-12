@@ -163,39 +163,56 @@ void CollectMetrics(
     }
 }
 
-// Collect per-link metrics
+// Collect per-link measurements and link-specific future-failure labels
 void CollectLinkMetrics(
     vector<LinkInfo>* links,
     uint32_t runId,
-    double simulationEndTime)
+    double simulationEndTime,
+    double failureTime,
+    uint32_t failureNodeA,
+    uint32_t failureNodeB,
+    double secondFailureTime,
+    uint32_t secondFailureNodeA,
+    uint32_t secondFailureNodeB)
 {
     double now = Simulator::Now().GetSeconds();
 
-    bool exists = ifstream("per_link_metrics.csv").good();
-    ofstream file("per_link_metrics.csv", ios::app);
+    const string filename = "resilientai_15node_dataset.csv";
+
+    bool exists = ifstream(filename).good();
+    ofstream file(filename, ios::app);
+
+    if (!file.is_open())
+    {
+        cerr << "ERROR: Could not open " << filename << endl;
+        return;
+    }
 
     if (!exists)
     {
-        file << "run_id,time,link_id,delay_ms,loss_rate,"
-             << "queue_occ,link_up\n";
+        file << "run_id,time,link_id,node_a,node_b,weight,"
+             << "delay_ms,loss_rate,queue_occ,link_up,future_failure\n";
     }
 
     for (auto& link : *links)
     {
-        uint64_t tx = linkMetrics[link.linkId].txPackets;
-        uint64_t queueDrops =
-            linkMetrics[link.linkId].queueDroppedPackets;
+        LinkMetrics& metrics = linkMetrics[link.linkId];
 
-        uint64_t samples = linkMetrics[link.linkId].delaySamples;
-
-        double delayMs = samples > 0
-            ? linkMetrics[link.linkId].delaySumMs / samples
+        // Calculate average delay for this sampling interval
+        double delayMs = metrics.delaySamples > 0
+            ? metrics.delaySumMs / metrics.delaySamples
             : -1.0;
 
-        double lossRate = (tx + queueDrops) > 0
-            ? static_cast<double>(queueDrops) / (tx + queueDrops)
+        // Estimate packet loss using observed transmission and drop counts
+        uint64_t totalDrops =
+            metrics.droppedPackets + metrics.queueDroppedPackets;
+
+        double lossRate = metrics.txPackets > 0
+            ? min(1.0,
+                  static_cast<double>(totalDrops) / metrics.txPackets)
             : -1.0;
 
+        // Measure the combined queue occupancy at both ends
         uint32_t queueOcc = 0;
 
         for (uint32_t side = 0; side < 2; side++)
@@ -205,19 +222,56 @@ void CollectLinkMetrics(
                     link.devices.Get(side));
 
             if (device && device->GetQueue())
+            {
                 queueOcc += device->GetQueue()->GetNPackets();
+            }
         }
+
+        // Check whether this exact physical link is scheduled to fail
+        bool firstFailureLink =
+            (link.nodeA == failureNodeA &&
+             link.nodeB == failureNodeB) ||
+            (link.nodeA == failureNodeB &&
+             link.nodeB == failureNodeA);
+
+        bool secondFailureLink =
+            (link.nodeA == secondFailureNodeA &&
+             link.nodeB == secondFailureNodeB) ||
+            (link.nodeA == secondFailureNodeB &&
+             link.nodeB == secondFailureNodeA);
+
+        // Positive label only when this particular link will fail
+        // within the next two seconds
+        bool firstFailureUpcoming =
+            firstFailureLink &&
+            failureTime > now &&
+            failureTime <= now + 2.0;
+
+        bool secondFailureUpcoming =
+            secondFailureLink &&
+            secondFailureTime > now &&
+            secondFailureTime <= now + 2.0;
+
+        int futureFailure =
+            (firstFailureUpcoming || secondFailureUpcoming) ? 1 : 0;
 
         file << runId << ","
              << now << ","
              << link.linkId << ","
+             << link.nodeA << ","
+             << link.nodeB << ","
+             << link.weight << ","
              << delayMs << ","
              << lossRate << ","
              << queueOcc << ","
-             << (link.linkUp ? 1 : 0) << "\n";
+             << (link.linkUp ? 1 : 0) << ","
+             << futureFailure << "\n";
 
-        linkMetrics[link.linkId] = LinkMetrics{};
+        // Reset interval measurements after writing this sample
+        metrics = LinkMetrics{};
     }
+
+    file.close();
 
     if (now + 1.0 <= simulationEndTime)
     {
@@ -226,33 +280,58 @@ void CollectLinkMetrics(
             &CollectLinkMetrics,
             links,
             runId,
-            simulationEndTime);
+            simulationEndTime,
+            failureTime,
+            failureNodeA,
+            failureNodeB,
+            secondFailureTime,
+            secondFailureNodeA,
+            secondFailureNodeB);
     }
 }
 
-// Get the next available dataset run ID
+// Return the next run ID. A new dataset starts at run ID 0.
 uint32_t GetNextRunId(const string& filename)
 {
     ifstream input(filename);
     string line;
-    uint32_t maxRunId = 0;
 
     if (!input.is_open())
-        return 1;
+    {
+        return 0;
+    }
 
+    // Skip CSV header
     getline(input, line);
+
+    uint32_t maxRunId = 0;
+    bool foundRun = false;
 
     while (getline(input, line))
     {
         string firstColumn;
         stringstream row(line);
 
-        if (getline(row, firstColumn, ',') && !firstColumn.empty())
+        if (getline(row, firstColumn, ',') &&
+            !firstColumn.empty())
         {
-            uint32_t currentRunId = stoul(firstColumn);
-            maxRunId = max(maxRunId, currentRunId);
+            try
+            {
+                uint32_t currentRunId = stoul(firstColumn);
+
+                if (!foundRun || currentRunId > maxRunId)
+                {
+                    maxRunId = currentRunId;
+                }
+
+                foundRun = true;
+            }
+            catch (const exception&)
+            {
+                continue;
+            }
         }
     }
 
-    return maxRunId + 1;
+    return foundRun ? maxRunId + 1 : 0;
 }
