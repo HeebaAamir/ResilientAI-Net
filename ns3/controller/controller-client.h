@@ -13,6 +13,7 @@ struct NeighborInfo
     double delayMs;
     double lossRate;
     uint32_t queueOccupancy;
+    int pathCost;
 };
 
 class ControllerClient

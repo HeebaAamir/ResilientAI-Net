@@ -120,6 +120,7 @@ bool ControllerClient::GetNextHop(
             json item;
 
             item["node_id"] = neighbor.nodeId;
+            item["path_cost"] = neighbor.pathCost;
             item["delay_ms"] = neighbor.delayMs;
             item["loss_rate"] = neighbor.lossRate;
             item["queue_occupancy"] = neighbor.queueOccupancy;

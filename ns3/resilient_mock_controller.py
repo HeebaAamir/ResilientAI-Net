@@ -37,16 +37,26 @@ while True:
                 destination = request["destination"]
                 neighbors = request["available_neighbors"]
 
-                # Temporary heuristic, NOT Q-learning.
+                # Destination-aware temporary heuristic.
+                # This is NOT Q-learning.
                 def score(n):
+                    path_cost = n["path_cost"]
                     delay = n["delay_ms"]
                     loss = n["loss_rate"]
                     queue = n["queue_occupancy"]
 
-                    delay = delay if delay >= 0 else 100
-                    loss = loss if loss >= 0 else 1
+                    delay = delay if delay >= 0 else 0
+                    loss = loss if loss >= 0 else 0
 
-                    return delay + 100 * loss + 2 * queue
+                    return (
+                        path_cost * 1000
+                        + delay
+                        + 100 * loss
+                        + 2 * queue
+                    )
+
+                if not neighbors:
+                    continue
 
                 selected = min(neighbors, key=score)
                 next_hop = selected["node_id"]

@@ -11,7 +11,7 @@
 #include "ns3/ipv4-global-routing-helper.h"
 #include "ns3/flow-monitor-module.h"
 #include "ns3/ipv4-static-routing-helper.h"
-#include "routing/ai-routing.h"
+#include "routing/ai-routing-protocol.h"
 #include "controller/controller-client.h"
 #include <fstream>
 #include <vector>
@@ -24,39 +24,6 @@
 using namespace std;
 using namespace ns3;
 NS_LOG_COMPONENT_DEFINE("FirstNetwork");
-void RunAiRouting(
-    NodeContainer nodes,
-    vector<LinkInfo>* links,
-    shared_ptr<vector<vector<int>>> graph,
-    uint32_t sourceNode,
-    uint32_t destinationNode,
-    Ipv4Address destination,
-    ControllerClient* controller
-)
-{
-    if (controller == nullptr)
-        return;
-
-    cout << "\n--- Running AI routing ---" << endl;
-
-    bool success = InstallAiRoutes(
-        nodes,
-        links,
-        graph,
-        sourceNode,
-        destinationNode,
-        destination,
-        *controller
-    );
-
-    if (!success)
-    {
-        cerr << "AI routing failed. Existing routes will be retained."
-             << endl;
-    }
-}
-
-
 int main(int argc, char *argv[])
 {
     //setting a default value for time after which failure will occur
@@ -189,9 +156,37 @@ int main(int argc, char *argv[])
     vector<LinkSpec> topology = CreateDefaultTopology();
 
     NodeContainer nodes;
-    vector<LinkInfo> links;
 
-     InstallTopology(numNodes, topology, nodes, links);
+    auto sharedLinks = make_shared<vector<LinkInfo>>();
+    vector<LinkInfo>& links = *sharedLinks;
+
+    auto graph = make_shared<vector<vector<int>>>(
+        numNodes, vector<int>(numNodes, 0)
+    );
+
+    for (const auto& spec : topology)
+    {
+        AddEdge(*graph, spec.nodeA, spec.nodeB, spec.weight);
+    }
+
+    auto controller = make_shared<ControllerClient>();
+    bool controllerConnected = controller->Connect();
+
+    if (controllerConnected)
+    {
+        cout << "Python AI controller connected successfully!" << endl;
+    }
+    else
+    {
+        cout << "Python AI controller unavailable. "
+             << "Dijkstra fallback will be used." << endl;
+    }
+
+    AiRoutingHelper routingHelper(sharedLinks, graph, controller);
+
+    InstallTopology(
+        numNodes, topology, nodes, sharedLinks, routingHelper
+    );
 
      // Attach packet monitoring callbacks
     for (uint32_t i = 0; i < links.size(); i++){
@@ -309,30 +304,6 @@ int main(int argc, char *argv[])
     return 1;
     }
 
-    // Create an adjacency matrix using the total number of network nodes
-    auto graph = make_shared<vector<vector<int>>>(
-    nodes.GetN(),
-    vector<int>(nodes.GetN(), 0)
-    );
-
-    // Build the graph using the registered physical links
-    for (const auto& link : links){
-    AddEdge(*graph, link.nodeA, link.nodeB, link.weight);
-    }
-
-    // Connect to the persistent Python AI controller
-    ControllerClient controller;
-
-    bool controllerConnected = controller.Connect();
-
-    if (controllerConnected){
-    cout << "Python AI controller connected successfully!"
-         << endl;
-    }else{
-    cout << "Python AI controller unavailable. "
-         << "Dijkstra fallback will be used." << endl;
-    }
-
     // Configure routing metrics for every physical link
     for (const auto& link : links){
     // Get the IPv4 objects of both connected nodes
@@ -350,8 +321,6 @@ int main(int argc, char *argv[])
     ipv4B->SetMetric(interfaceB, link.weight);
     }
 
-    // Calculate routing tables using the configured metrics
-    Ipv4GlobalRoutingHelper::PopulateRoutingTables();
 
     // 7. Install UDP Echo Server on Node 3
     UdpEchoServerHelper server(9);
@@ -434,45 +403,6 @@ Simulator::Schedule(Seconds(failureTime),&FailLink, nodes, failureLink, &links, 
 
 // Schedule the 2nd link failure
 Simulator::Schedule(Seconds(secondFailureTime), &FailLink, nodes, secondFailureLink, &links, graph, secondFailureNodeA, secondFailureNodeB, sourceNode, destinationNode, serverAddress);
-
-// Initial AI route selection
-Simulator::Schedule(
-    Seconds(2.1),
-    &RunAiRouting,
-    nodes,
-    &links,
-    graph,
-    sourceNode,
-    destinationNode,
-    serverAddress,
-    &controller
-);
-
-// AI route recalculation after first failure
-Simulator::Schedule(
-    Seconds(failureTime + 0.01),
-    &RunAiRouting,
-    nodes,
-    &links,
-    graph,
-    sourceNode,
-    destinationNode,
-    serverAddress,
-    &controller
-);
-
-// AI route recalculation after second failure
-Simulator::Schedule(
-    Seconds(secondFailureTime + 0.01),
-    &RunAiRouting,
-    nodes,
-    &links,
-    graph,
-    sourceNode,
-    destinationNode,
-    serverAddress,
-    &controller
-);
 
 // Start collecting metrics at 2 seconds
     Simulator::Schedule(
@@ -574,6 +504,8 @@ dataset.close();
     true
 );
     Simulator::Destroy();
+    if (controller)
+        controller->Disconnect();
 
     cout << "Simulation completed successfully!"
               << endl;
