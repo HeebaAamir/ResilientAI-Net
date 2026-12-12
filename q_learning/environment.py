@@ -2,6 +2,8 @@
 # Network topology and state construction for Q-learning
 
 # Link ID: (node_a, node_b, original_link_weight)
+# Link IDs match the order in ns3/network/topology.cc.
+
 LINKS = {
     0: (0, 6, 1),
     1: (0, 7, 2),
@@ -15,6 +17,7 @@ LINKS = {
     9: (4, 9, 2),
     10: (5, 8, 1),
     11: (5, 9, 2),
+
     12: (6, 10, 1),
     13: (6, 11, 2),
     14: (7, 11, 1),
@@ -23,6 +26,7 @@ LINKS = {
     17: (8, 13, 2),
     18: (9, 13, 1),
     19: (9, 14, 2),
+
     20: (10, 11, 1),
     21: (10, 12, 2),
     22: (10, 13, 3),
@@ -36,30 +40,40 @@ LINKS = {
 }
 
 
-# Build a lookup from node pairs to link IDs.
+# Create lookup for both directions because links are undirected.
 LINK_LOOKUP = {}
 
 for link_id, (node_a, node_b, weight) in LINKS.items():
-    LINK_LOOKUP[(node_a, node_b)] = link_id
-    LINK_LOOKUP[(node_b, node_a)] = link_id
+    LINK_LOOKUP[(node_a, node_b)] = (link_id, weight)
+    LINK_LOOKUP[(node_b, node_a)] = (link_id, weight)
 
 
-def get_link_id(current_node, neighbor_node):
-    """Return the link ID connecting two neighboring nodes."""
+def get_link_info(current_node, neighbor_node):
+    """Return the link ID and original weight between two nodes."""
 
-    return LINK_LOOKUP.get((current_node, neighbor_node))
+    link = LINK_LOOKUP.get((current_node, neighbor_node))
+
+    if link is None:
+        raise ValueError(
+            f"No topology link between nodes "
+            f"{current_node} and {neighbor_node}"
+        )
+
+    return link
 
 
 def get_available_actions(neighbors):
-    """Return the node IDs of currently available neighbors."""
+    """Return valid next-hop node IDs."""
 
-    return sorted(
-        neighbor["node_id"]
+    return sorted({
+        int(neighbor["node_id"])
         for neighbor in neighbors
-    )
+    })
 
 
 def get_delay_category(delay):
+    """Categorize link delay. Negative values mean unknown."""
+
     if delay is None or delay < 0:
         return "U"
 
@@ -72,6 +86,8 @@ def get_delay_category(delay):
 
 
 def get_loss_category(loss):
+    """Categorize packet loss. Negative values mean unknown."""
+
     if loss is None or loss < 0:
         return "U"
 
@@ -84,6 +100,8 @@ def get_loss_category(loss):
 
 
 def get_queue_category(queue):
+    """Categorize queue occupancy."""
+
     if queue is None or queue < 0:
         return "U"
 
@@ -96,7 +114,9 @@ def get_queue_category(queue):
 
 
 def get_risk_category(risk):
-    if risk is None:
+    """Categorize RF-predicted link risk."""
+
+    if risk is None or risk < 0:
         return "U"
 
     if risk <= 0.30:
@@ -107,50 +127,48 @@ def get_risk_category(risk):
         return "H"
 
 
+
 def build_state(current_node, destination, neighbors):
     """
-    Build a hashable state using the current node,
-    destination, and measurements of available neighbors.
+    Build the Q-learning state using direct topology information
+    and available network metrics.
 
-    Each neighbor is expected to contain:
-    node_id, delay_ms, loss_rate, queue_occupancy.
-
-    Risk is optional until RF integration.
+    Dijkstra's path_cost is deliberately ignored.
     """
 
     neighbor_states = []
 
     for neighbor in neighbors:
-        neighbor_id = neighbor["node_id"]
+        neighbor_id = int(neighbor["node_id"])
 
-        link_id = get_link_id(current_node, neighbor_id)
+        # Get the direct link information from our topology.
+        link_id, link_weight = get_link_info(
+            current_node,
+            neighbor_id
+        )
 
-        if link_id is None:
-            raise ValueError(
-                f"No topology link found between "
-                f"nodes {current_node} and {neighbor_id}."
-            )
+        # Read network metrics.
+        # Unknown values are represented by -1 or None.
+        delay = neighbor.get("delay_ms", -1)
+        loss = neighbor.get("loss_rate", -1)
+        queue = neighbor.get("queue_occupancy", -1)
+        risk = neighbor.get("risk", None)
 
-        delay = neighbor.get("delay_ms")
-        loss = neighbor.get("loss_rate")
-        queue = neighbor.get("queue_occupancy")
-        risk = neighbor.get("risk")
-
-        neighbor_states.append((
+        # Build the state using direct link information only.
+        neighbor_state = (
             neighbor_id,
             link_id,
+            link_weight,
             get_delay_category(delay),
             get_loss_category(loss),
             get_queue_category(queue),
             get_risk_category(risk)
-        ))
+        )
 
-    # Sorting ensures the same state representation
-    # regardless of the order in which neighbors arrive.
-    neighbor_states.sort()
+        neighbor_states.append(neighbor_state)
 
     return (
-        current_node,
-        destination,
-        tuple(neighbor_states)
+        int(current_node),
+        int(destination),
+        tuple(sorted(neighbor_states))
     )

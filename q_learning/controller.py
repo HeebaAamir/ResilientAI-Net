@@ -1,0 +1,359 @@
+
+from collections import defaultdict, deque
+
+try:
+    from .agent import QLearningAgent
+    from .environment import (
+        build_state,
+        get_available_actions,
+        get_link_info
+    )
+    from .q_table_storage import load_q_table, save_q_table
+except ImportError:
+    from agent import QLearningAgent
+    from environment import (
+        build_state,
+        get_available_actions,
+        get_link_info
+    )
+    from q_table_storage import load_q_table, save_q_table
+
+
+class RoutingController:
+    """
+    Handles Q-learning decisions and feedback from ns-3.
+
+    It selects next-hop nodes, updates Q-values using feedback,
+    and saves the learned Q-table.
+
+    IMPORTANT:
+    This controller uses direct link weights from the topology.
+    It does not use Dijkstra's remaining route cost.
+    """
+
+    def __init__(
+        self,
+        epsilon=0.05,
+        learning_rate=0.1,
+        discount_factor=0.9,
+        success_reward=20.0,
+        forwarding_reward=0.0,
+        failure_reward=-20.0,
+        save_interval=50
+    ):
+
+        # Create the Q-learning agent.
+        self.agent = QLearningAgent(
+            learning_rate=learning_rate,
+            discount_factor=discount_factor
+        )
+
+        # Probability of selecting a random available action.
+        self.epsilon = epsilon
+
+        # Reward settings.
+        self.success_reward = success_reward
+        self.forwarding_reward = forwarding_reward
+        self.failure_reward = failure_reward
+
+        # Save the Q-table after this many learning updates.
+        self.save_interval = save_interval
+
+        # Stores decisions until feedback arrives from ns-3.
+        self.pending_decisions = {}
+
+        # Stores decisions that reached an intermediate node.
+        # Key: (intermediate_node, destination).
+        self.awaiting_next_state = defaultdict(deque)
+
+        # Count the number of Q-learning updates.
+        self.learning_updates = 0
+
+        # Load previously trained Q-values, if available.
+        load_q_table(self.agent)
+
+    def select_next_hop(self, request):
+        """
+        Process a routing request and select the next-hop node.
+
+        The incoming request contains:
+        - Current node
+        - Destination
+        - Available neighboring nodes
+
+        The state builder uses direct topology weights.
+        Any Dijkstra-derived path_cost in the request is ignored.
+        """
+
+        decision_id = int(request["decision_id"])
+        current_node = int(request["current_node"])
+        destination = int(request["destination"])
+        neighbors = request["available_neighbors"]
+
+        # Prevent duplicate decisions from overwriting old ones.
+        if decision_id in self.pending_decisions:
+            raise ValueError(
+                f"Duplicate decision ID: {decision_id}"
+            )
+
+        if not isinstance(neighbors, list):
+            raise ValueError(
+                "available_neighbors must be a list"
+            )
+
+        # Build the Q-learning state from the available neighbors.
+        # build_state obtains direct link weights from LINKS.
+        state = build_state(
+            current_node,
+            destination,
+            neighbors
+        )
+
+        valid_actions = get_available_actions(neighbors)
+
+        # Complete an earlier transition if this node was reached
+        # after a previous forwarding decision.
+        self._complete_previous_transition(
+            current_node,
+            destination,
+            state,
+            valid_actions
+        )
+
+        if not valid_actions:
+            raise ValueError(
+                f"No available next hops at node {current_node}"
+            )
+
+        # Select the next hop using epsilon-greedy selection.
+        action = self.agent.choose_action(
+            state,
+            valid_actions,
+            self.epsilon
+        )
+
+        # Obtain the actual direct link cost from the topology.
+        # Do not use the incoming path_cost value from ns-3.
+        link_id, link_weight = get_link_info(
+            current_node,
+            action
+        )
+
+        # Store all information needed to process later feedback.
+        self.pending_decisions[decision_id] = {
+            "state": state,
+            "action": action,
+            "current_node": current_node,
+            "destination": destination,
+            "link_id": link_id,
+            "link_weight": link_weight
+        }
+
+        return action
+
+    def process_feedback(self, feedback):
+        """
+        Process feedback received from ns-3.
+
+        delivered=True:
+            Packet reached its final destination.
+
+        delivered=False:
+            Packet reached an intermediate node.
+            This does NOT mean packet loss.
+        """
+
+        decision_id = int(feedback["decision_id"])
+
+        # Find the original routing decision.
+        decision = self.pending_decisions.get(decision_id)
+
+        if decision is None:
+            return {
+                "ok": False,
+                "message": f"Unknown decision ID: {decision_id}"
+            }
+
+        # Read and validate feedback fields.
+        previous_node = int(feedback["previous_node"])
+        selected_next_hop = int(feedback["selected_next_hop"])
+        destination = int(feedback["destination"])
+        delivered = feedback["delivered"]
+
+        if not isinstance(delivered, bool):
+            raise ValueError(
+                "delivered must be a boolean"
+            )
+
+        if previous_node != decision["current_node"]:
+            raise ValueError(
+                "Previous node does not match decision"
+            )
+
+        if selected_next_hop != decision["action"]:
+            raise ValueError(
+                "Selected next hop does not match decision"
+            )
+
+        if destination != decision["destination"]:
+            raise ValueError(
+                "Destination does not match decision"
+            )
+
+        # Remove the pending decision after successful validation.
+        self.pending_decisions.pop(decision_id)
+
+        # Calculate the reward using the direct link cost.
+        # This is independent of Dijkstra.
+        link_cost = decision["link_weight"]
+
+        if delivered:
+
+            # Reward successful delivery and penalize link cost.
+            reward = (
+                self.success_reward
+                + self.forwarding_reward
+                - link_cost
+            )
+
+            # The destination is a terminal state.
+            self._update_agent(
+                state=decision["state"],
+                action=decision["action"],
+                reward=reward,
+                next_state=None,
+                next_valid_actions=[],
+                done=True
+            )
+
+            return {
+                "ok": True,
+                "message": "Successful delivery; Q-table updated"
+            }
+
+        # The packet reached an intermediate node.
+        # Wait for the next routing request to obtain its state.
+        key = (selected_next_hop, destination)
+
+        # Keep the original decision and its direct link cost.
+        self.awaiting_next_state[key].append(decision)
+
+        return {
+            "ok": True,
+            "message": "Intermediate feedback received; awaiting next state"
+        }
+
+    def _complete_previous_transition(
+        self,
+        current_node,
+        destination,
+        next_state,
+        next_valid_actions
+    ):
+        """
+        Complete an earlier decision when the packet reaches
+        an intermediate node and requests another routing decision.
+
+        FIFO association is used because the current C++ feedback
+        protocol does not contain a packet identifier.
+        """
+
+        key = (current_node, destination)
+
+        # Check whether an earlier decision is waiting for this state.
+        if not self.awaiting_next_state.get(key):
+            return
+
+        previous_decision = self.awaiting_next_state[key].popleft()
+
+        # Remove the queue if it is now empty.
+        if not self.awaiting_next_state[key]:
+            del self.awaiting_next_state[key]
+
+        # Retrieve the original direct link cost.
+        link_cost = previous_decision["link_weight"]
+
+        # Calculate the forwarding reward.
+        reward = self.forwarding_reward - link_cost
+
+        # No available next hop means the route has failed.
+        if not next_valid_actions:
+
+            self._update_agent(
+                state=previous_decision["state"],
+                action=previous_decision["action"],
+                reward=reward + self.failure_reward,
+                next_state=None,
+                next_valid_actions=[],
+                done=True
+            )
+
+            return
+
+        # Update the previous decision using the newly observed state.
+        self._update_agent(
+            state=previous_decision["state"],
+            action=previous_decision["action"],
+            reward=reward,
+            next_state=next_state,
+            next_valid_actions=next_valid_actions,
+            done=False
+        )
+
+    def _update_agent(
+        self,
+        state,
+        action,
+        reward,
+        next_state,
+        next_valid_actions,
+        done
+    ):
+        """Update the Q-value and periodically save the Q-table."""
+
+        self.agent.update(
+            state,
+            action,
+            reward,
+            next_state,
+            next_valid_actions,
+            done
+        )
+
+        self.learning_updates += 1
+
+        # Save learned values after every configured number of updates.
+        if (
+            self.save_interval > 0
+            and self.learning_updates % self.save_interval == 0
+        ):
+            self.save()
+
+    def set_epsilon(self, epsilon):
+        """Change the exploration probability."""
+
+        if not 0.0 <= epsilon <= 1.0:
+            raise ValueError(
+                "Epsilon must be between 0 and 1"
+            )
+
+        self.epsilon = epsilon
+
+    def save(self):
+        """Save the current Q-table to disk."""
+
+        save_q_table(self.agent)
+
+    def get_statistics(self):
+        """Return basic information about the controller."""
+
+        return {
+            "learned_states": len(self.agent.q_table),
+            "learning_updates": self.learning_updates,
+            "pending_decisions": len(self.pending_decisions),
+            "awaiting_next_state": sum(
+                len(queue)
+                for queue in self.awaiting_next_state.values()
+            ),
+            "epsilon": self.epsilon
+        }
