@@ -80,6 +80,14 @@ while True:
                 next_hop = selected["node_id"]
 
                 print(
+                    f"METRICS: node={current} -> {next_hop} | "
+                    f"delay={selected['delay_ms']} ms | "
+                    f"loss={selected['loss_rate']} | "
+                    f"queue={selected['queue_occupancy']}",
+                    flush=True
+                )
+
+                print(
                     f"Request: {current} -> {destination} | "
                     f"Candidates: {[n['node_id'] for n in neighbors]} | "
                     f"Selected: {next_hop}",

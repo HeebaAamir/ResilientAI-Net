@@ -2,13 +2,16 @@
 #include "dijkstra.h"
 
 #include "routing-decision-tag.h"
+#include "../metrics/metrics.h"
 #include "ns3/udp-header.h"
+#include "ns3/point-to-point-module.h"
 
 #include "ns3/log.h"
 #include "ns3/net-device.h"
 #include "ns3/output-stream-wrapper.h"
 #include "ns3/packet.h"
 
+#include <algorithm>
 #include <iostream>
 
 using namespace ns3;
@@ -102,11 +105,13 @@ AiRoutingProtocol::SelectRoute(
     Ptr<const NetDevice> inputDevice,
     Ptr<NetDevice> requestedOutputDevice,
     uint64_t& decisionId,
-    uint32_t& selectedNextHop
+    uint32_t& selectedNextHop,
+    uint32_t& selectedLinkId
 )
 {
     decisionId = 0;
     selectedNextHop = UINT32_MAX;
+    selectedLinkId = UINT32_MAX;
 
     if (!m_ipv4 || !m_links || !m_graph)
         return nullptr;
@@ -178,11 +183,56 @@ AiRoutingProtocol::SelectRoute(
                 (*m_graph)[remainingPath[i - 1]][remainingPath[i]];
         }
 
+        // Read the latest interval measurements for this physical link.
+        double delayMs = -1.0;
+        double lossRate = -1.0;
+
+        auto metricsIt = linkMetrics.find(link.linkId);
+
+        if (metricsIt != linkMetrics.end())
+        {
+            const LinkMetrics& metrics = metricsIt->second;
+
+            if (metrics.delaySamples > 0)
+            {
+                delayMs =
+                    metrics.delaySumMs / metrics.delaySamples;
+            }
+
+            uint64_t totalDrops =
+                metrics.droppedPackets + metrics.queueDroppedPackets;
+
+            if (metrics.txPackets > 0)
+            {
+                lossRate = std::min(
+                    1.0,
+                    static_cast<double>(totalDrops) /
+                        metrics.txPackets
+                );
+            }
+        }
+
+        // Measure queue occupancy at both ends of this physical link.
+        uint32_t queueOccupancy = 0;
+
+        for (uint32_t side = 0; side < 2; ++side)
+        {
+            Ptr<PointToPointNetDevice> device =
+                DynamicCast<PointToPointNetDevice>(
+                    link.devices.Get(side)
+                );
+
+            if (device && device->GetQueue())
+            {
+                queueOccupancy += device->GetQueue()->GetNPackets();
+            }
+        }
+
         neighbors.push_back({
             neighbor,
-            -1.0,
-            -1.0,
-            0,
+            delayMs,
+            lossRate,
+            queueOccupancy,
             totalPathCost
         });
     }
@@ -303,6 +353,7 @@ AiRoutingProtocol::SelectRoute(
             ).GetLocal()
         );
         route->SetOutputDevice(device);
+        selectedLinkId = link.linkId;
 
         return route;
     }
@@ -326,13 +377,15 @@ AiRoutingProtocol::RouteOutput(
 
     uint64_t decisionId = 0;
     uint32_t selectedNextHop = UINT32_MAX;
+    uint32_t selectedLinkId = UINT32_MAX;
 
     Ptr<Ipv4Route> route = SelectRoute(
         header.GetDestination(),
         nullptr,
         outputDevice,
         decisionId,
-        selectedNextHop
+        selectedNextHop,
+        selectedLinkId
     );
 
     if (!route)
@@ -354,6 +407,11 @@ AiRoutingProtocol::RouteOutput(
 
             if (destinationNode >= 0)
             {
+                if (selectedLinkId != UINT32_MAX)
+                {
+                    m_decisionLinks[decisionId] = selectedLinkId;
+                }
+
                 RoutingDecisionTag tag;
                 tag.Set(
                     decisionId,
@@ -471,13 +529,15 @@ AiRoutingProtocol::RouteInput(
 
     uint64_t decisionId = 0;
     uint32_t selectedNextHop = UINT32_MAX;
+    uint32_t selectedLinkId = UINT32_MAX;
 
     Ptr<Ipv4Route> route = SelectRoute(
         header.GetDestination(),
         inputDevice,
         nullptr,
         decisionId,
-        selectedNextHop
+        selectedNextHop,
+        selectedLinkId
     );
 
     if (!route)
@@ -505,6 +565,11 @@ AiRoutingProtocol::RouteInput(
 
             if (destinationNode >= 0)
             {
+                if (selectedLinkId != UINT32_MAX)
+                {
+                    m_decisionLinks[decisionId] = selectedLinkId;
+                }
+
                 RoutingDecisionTag newTag;
                 newTag.Set(
                     decisionId,
@@ -535,6 +600,39 @@ AiRoutingProtocol::NotifyInterfaceUp(uint32_t interface)
 void
 AiRoutingProtocol::NotifyInterfaceDown(uint32_t interface)
 {
+    if (!m_ipv4 || !m_links)
+    {
+        return;
+    }
+
+    ns3::Ptr<ns3::NetDevice> downDevice =
+        m_ipv4->GetNetDevice(interface);
+
+    if (!downDevice)
+    {
+        return;
+    }
+
+    for (const auto& link : *m_links)
+    {
+        for (uint32_t side = 0; side < 2; ++side)
+        {
+            if (link.devices.Get(side) == downDevice)
+            {
+                uint32_t peer =
+                    (side == 0) ? link.nodeB : link.nodeA;
+
+                std::cout
+                    << "[LINK DOWN] node=" << m_nodeId
+                    << " interface=" << interface
+                    << " link_id=" << link.linkId
+                    << " peer=" << peer
+                    << std::endl;
+
+                return;
+            }
+        }
+    }
 }
 
 void
