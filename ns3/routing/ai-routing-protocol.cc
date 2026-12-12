@@ -1,0 +1,451 @@
+#include "ai-routing-protocol.h"
+#include "dijkstra.h"
+
+#include "ns3/log.h"
+#include "ns3/net-device.h"
+#include "ns3/output-stream-wrapper.h"
+#include "ns3/packet.h"
+
+#include <iostream>
+
+using namespace ns3;
+using namespace std;
+
+NS_LOG_COMPONENT_DEFINE("AiRoutingProtocol");
+NS_OBJECT_ENSURE_REGISTERED(AiRoutingProtocol);
+
+TypeId
+AiRoutingProtocol::GetTypeId()
+{
+    static TypeId tid = TypeId("AiRoutingProtocol")
+        .SetParent<Ipv4RoutingProtocol>()
+        .SetGroupName("Internet");
+    return tid;
+}
+
+AiRoutingProtocol::AiRoutingProtocol(
+    uint32_t nodeId,
+    shared_ptr<vector<LinkInfo>> links,
+    shared_ptr<vector<vector<int>>> graph,
+    shared_ptr<ControllerClient> controller
+)
+    : m_nodeId(nodeId),
+      m_links(links),
+      m_graph(graph),
+      m_controller(controller)
+{
+}
+
+void
+AiRoutingProtocol::SetIpv4(Ptr<Ipv4> ipv4)
+{
+    m_ipv4 = ipv4;
+}
+
+bool
+AiRoutingProtocol::IsLocalAddress(Ipv4Address address) const
+{
+    if (!m_ipv4)
+        return false;
+
+    for (uint32_t i = 0; i < m_ipv4->GetNInterfaces(); ++i)
+    {
+        for (uint32_t j = 0; j < m_ipv4->GetNAddresses(i); ++j)
+        {
+            if (m_ipv4->GetAddress(i, j).GetLocal() == address)
+                return true;
+        }
+    }
+
+    return false;
+}
+
+int32_t
+AiRoutingProtocol::FindLocalInterface(Ipv4Address address) const
+{
+    if (!m_ipv4)
+        return -1;
+
+    for (uint32_t i = 0; i < m_ipv4->GetNInterfaces(); ++i)
+    {
+        for (uint32_t j = 0; j < m_ipv4->GetNAddresses(i); ++j)
+        {
+            if (m_ipv4->GetAddress(i, j).GetLocal() == address)
+                return static_cast<int32_t>(i);
+        }
+    }
+
+    return -1;
+}
+
+int
+AiRoutingProtocol::FindDestinationNode(Ipv4Address address) const
+{
+    for (const auto& link : *m_links)
+    {
+        if (link.interfaces.GetAddress(0) == address)
+            return static_cast<int>(link.nodeA);
+
+        if (link.interfaces.GetAddress(1) == address)
+            return static_cast<int>(link.nodeB);
+    }
+
+    return -1;
+}
+
+Ptr<Ipv4Route>
+AiRoutingProtocol::SelectRoute(
+    Ipv4Address destination,
+    Ptr<const NetDevice> inputDevice,
+    Ptr<NetDevice> requestedOutputDevice
+)
+{
+    if (!m_ipv4 || !m_links || !m_graph)
+        return nullptr;
+
+    int destinationNode = FindDestinationNode(destination);
+
+    if (destinationNode < 0 ||
+        static_cast<uint32_t>(destinationNode) == m_nodeId)
+        return nullptr;
+
+    vector<NeighborInfo> neighbors;
+
+    for (const auto& link : *m_links)
+    {
+        if (!link.linkUp)
+            continue;
+
+        uint32_t neighbor;
+        uint32_t localIndex;
+        uint32_t remoteIndex;
+
+        if (link.nodeA == m_nodeId)
+        {
+            neighbor = link.nodeB;
+            localIndex = 0;
+            remoteIndex = 1;
+        }
+        else if (link.nodeB == m_nodeId)
+        {
+            neighbor = link.nodeA;
+            localIndex = 1;
+            remoteIndex = 0;
+        }
+        else
+        {
+            continue;
+        }
+
+        Ptr<NetDevice> localDevice = link.devices.Get(localIndex);
+
+        if (inputDevice && localDevice == inputDevice)
+            continue;
+
+        if (requestedOutputDevice &&
+            localDevice != requestedOutputDevice)
+            continue;
+
+        int32_t interface =
+            m_ipv4->GetInterfaceForDevice(localDevice);
+
+        if (interface < 0 ||
+            !m_ipv4->IsUp(static_cast<uint32_t>(interface)))
+            continue;
+
+        // Calculate the remaining path cost through this neighbor.
+        int firstEdgeCost = (*m_graph)[m_nodeId][neighbor];
+
+        if (firstEdgeCost <= 0)
+            continue;
+
+        vector<int> remainingPath =
+            dijkstra(*m_graph, static_cast<int>(neighbor), destinationNode);
+
+        if (remainingPath.empty())
+            continue;
+
+        int totalPathCost = firstEdgeCost;
+
+        for (size_t i = 1; i < remainingPath.size(); ++i)
+        {
+            totalPathCost +=
+                (*m_graph)[remainingPath[i - 1]][remainingPath[i]];
+        }
+
+        neighbors.push_back({
+            neighbor,
+            -1.0,
+            -1.0,
+            0,
+            totalPathCost
+        });
+    }
+
+    if (neighbors.empty())
+        return nullptr;
+
+    uint32_t nextHop = UINT32_MAX;
+    bool controllerSelected = false;
+
+    if (m_controller && m_controller->IsConnected())
+    {
+        controllerSelected = m_controller->GetNextHop(
+            m_nodeId,
+            static_cast<uint32_t>(destinationNode),
+            neighbors,
+            nextHop
+        );
+    }
+
+    if (!controllerSelected)
+    {
+        // Exclude the incoming link so fallback routing cannot
+        // immediately send a packet back to the previous node.
+        auto fallbackGraph = *m_graph;
+
+        if (inputDevice)
+        {
+            for (const auto& link : *m_links)
+            {
+                if (link.nodeA == m_nodeId &&
+                    link.devices.Get(0) == inputDevice)
+                {
+                    fallbackGraph[m_nodeId][link.nodeB] = 0;
+                    fallbackGraph[link.nodeB][m_nodeId] = 0;
+                    break;
+                }
+
+                if (link.nodeB == m_nodeId &&
+                    link.devices.Get(1) == inputDevice)
+                {
+                    fallbackGraph[m_nodeId][link.nodeA] = 0;
+                    fallbackGraph[link.nodeA][m_nodeId] = 0;
+                    break;
+                }
+            }
+        }
+
+        vector<int> path = dijkstra(
+            fallbackGraph,
+            static_cast<int>(m_nodeId),
+            destinationNode
+        );
+
+        if (path.size() < 2)
+            return nullptr;
+
+        nextHop = static_cast<uint32_t>(path[1]);
+
+        cout << "[AI ROUTING] Node " << m_nodeId
+             << " using Dijkstra fallback; next hop "
+             << nextHop << endl;
+    }
+    else
+    {
+        cout << "[AI ROUTING] Node " << m_nodeId
+             << " controller selected next hop "
+             << nextHop << endl;
+    }
+
+    for (const auto& link : *m_links)
+    {
+        if (!link.linkUp)
+            continue;
+
+        uint32_t localIndex;
+        uint32_t remoteIndex;
+
+        if (link.nodeA == m_nodeId && link.nodeB == nextHop)
+        {
+            localIndex = 0;
+            remoteIndex = 1;
+        }
+        else if (link.nodeB == m_nodeId && link.nodeA == nextHop)
+        {
+            localIndex = 1;
+            remoteIndex = 0;
+        }
+        else
+        {
+            continue;
+        }
+
+        Ptr<NetDevice> device = link.devices.Get(localIndex);
+
+        if (inputDevice && device == inputDevice)
+            continue;
+
+        if (requestedOutputDevice && device != requestedOutputDevice)
+            continue;
+
+        int32_t interface = m_ipv4->GetInterfaceForDevice(device);
+
+        if (interface < 0 ||
+            !m_ipv4->IsUp(static_cast<uint32_t>(interface)))
+            continue;
+
+        Ptr<Ipv4Route> route = Create<Ipv4Route>();
+
+        route->SetDestination(destination);
+        route->SetGateway(link.interfaces.GetAddress(remoteIndex));
+        route->SetSource(
+            m_ipv4->GetAddress(
+                static_cast<uint32_t>(interface), 0
+            ).GetLocal()
+        );
+        route->SetOutputDevice(device);
+
+        return route;
+    }
+
+    return nullptr;
+}
+
+Ptr<Ipv4Route>
+AiRoutingProtocol::RouteOutput(
+    Ptr<Packet> packet,
+    const Ipv4Header& header,
+    Ptr<NetDevice> outputDevice,
+    Socket::SocketErrno& socketError
+)
+{
+    if (IsLocalAddress(header.GetDestination()))
+    {
+        socketError = Socket::ERROR_NOTERROR;
+        return nullptr;
+    }
+
+    Ptr<Ipv4Route> route = SelectRoute(
+        header.GetDestination(),
+        nullptr,
+        outputDevice
+    );
+
+    if (!route)
+    {
+        socketError = Socket::ERROR_NOROUTETOHOST;
+        return nullptr;
+    }
+
+    socketError = Socket::ERROR_NOTERROR;
+    return route;
+}
+
+bool
+AiRoutingProtocol::RouteInput(
+    Ptr<const Packet> packet,
+    const Ipv4Header& header,
+    Ptr<const NetDevice> inputDevice,
+    const UnicastForwardCallback& unicastCallback,
+    const MulticastForwardCallback& multicastCallback,
+    const LocalDeliverCallback& localCallback,
+    const ErrorCallback& errorCallback
+)
+{
+    if (IsLocalAddress(header.GetDestination()))
+    {
+        int32_t interface =
+            FindLocalInterface(header.GetDestination());
+
+        if (interface < 0)
+        {
+            errorCallback(
+                packet,
+                header,
+                Socket::ERROR_NOROUTETOHOST
+            );
+            return true;
+        }
+
+        localCallback(
+            packet,
+            header,
+            static_cast<uint32_t>(interface)
+        );
+        return true;
+    }
+
+    Ptr<Ipv4Route> route = SelectRoute(
+        header.GetDestination(),
+        inputDevice,
+        nullptr
+    );
+
+    if (!route)
+    {
+        errorCallback(
+            packet,
+            header,
+            Socket::ERROR_NOROUTETOHOST
+        );
+        return true;
+    }
+
+    unicastCallback(route, packet, header);
+    return true;
+}
+
+void
+AiRoutingProtocol::NotifyInterfaceUp(uint32_t interface)
+{
+}
+
+void
+AiRoutingProtocol::NotifyInterfaceDown(uint32_t interface)
+{
+}
+
+void
+AiRoutingProtocol::NotifyAddAddress(
+    uint32_t interface,
+    Ipv4InterfaceAddress address
+)
+{
+}
+
+void
+AiRoutingProtocol::NotifyRemoveAddress(
+    uint32_t interface,
+    Ipv4InterfaceAddress address
+)
+{
+}
+
+void
+AiRoutingProtocol::PrintRoutingTable(
+    Ptr<OutputStreamWrapper> stream,
+    Time::Unit unit
+) const
+{
+    *stream->GetStream()
+        << "AI routing protocol on node " << m_nodeId << endl;
+}
+
+AiRoutingHelper::AiRoutingHelper(
+    shared_ptr<vector<LinkInfo>> links,
+    shared_ptr<vector<vector<int>>> graph,
+    shared_ptr<ControllerClient> controller
+)
+    : m_links(links),
+      m_graph(graph),
+      m_controller(controller)
+{
+}
+
+AiRoutingHelper*
+AiRoutingHelper::Copy() const
+{
+    return new AiRoutingHelper(m_links, m_graph, m_controller);
+}
+
+Ptr<Ipv4RoutingProtocol>
+AiRoutingHelper::Create(Ptr<Node> node) const
+{
+    return CreateObject<AiRoutingProtocol>(
+        node->GetId(),
+        m_links,
+        m_graph,
+        m_controller
+    );
+}
