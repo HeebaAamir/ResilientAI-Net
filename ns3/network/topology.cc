@@ -48,7 +48,8 @@ void InstallTopology(
     uint32_t numNodes,
     const std::vector<LinkSpec>& topology,
     ns3::NodeContainer& nodes,
-    std::vector<LinkInfo>& links
+    std::shared_ptr<std::vector<LinkInfo>> links,
+    const ns3::Ipv4RoutingHelper& routingHelper
 )
 {
     nodes.Create(numNodes);
@@ -58,6 +59,7 @@ void InstallTopology(
     p2p.SetChannelAttribute("Delay", ns3::StringValue("2ms"));
 
     ns3::InternetStackHelper internet;
+    internet.SetRoutingHelper(routingHelper);
     internet.Install(nodes);
 
     for (uint32_t i = 0; i < topology.size(); i++)
@@ -78,7 +80,7 @@ void InstallTopology(
         ns3::Ipv4InterfaceContainer interfaces =
             address.Assign(devices);
 
-        links.push_back({
+        links->push_back({
             spec.nodeA,
             spec.nodeB,
             devices,
