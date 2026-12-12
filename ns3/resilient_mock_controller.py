@@ -33,6 +33,24 @@ while True:
 
                 request = json.loads(line.decode())
 
+                if request.get("type") == "feedback":
+                    print(
+                        f"FEEDBACK: decision={request['decision_id']} | "
+                        f"{request['previous_node']} -> "
+                        f"{request['selected_next_hop']} | "
+                        f"destination={request['destination']} | "
+                        f"delivered={request['delivered']}",
+                        flush=True
+                    )
+
+                    response = json.dumps({
+                        "type": "feedback_ack",
+                        "ok": True
+                    }) + "\n"
+                    conn.sendall(response.encode())
+                    continue
+
+                decision_id = request["decision_id"]
                 current = request["current_node"]
                 destination = request["destination"]
                 neighbors = request["available_neighbors"]
@@ -68,5 +86,8 @@ while True:
                     flush=True
                 )
 
-                response = json.dumps({"next_hop": next_hop}) + "\n"
+                response = json.dumps({
+                    "next_hop": next_hop,
+                    "decision_id": decision_id
+                }) + "\n"
                 conn.sendall(response.encode())

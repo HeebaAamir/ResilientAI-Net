@@ -21,7 +21,8 @@ ControllerClient::ControllerClient(
     : m_host(host),
       m_port(port),
       m_socket(-1),
-      m_connected(false)
+      m_connected(false),
+      m_nextDecisionId(1)
 {
 }
 
@@ -101,7 +102,8 @@ bool ControllerClient::GetNextHop(
     uint32_t currentNode,
     uint32_t destination,
     const vector<NeighborInfo>& neighbors,
-    uint32_t& nextHop
+    uint32_t& nextHop,
+    uint64_t& decisionId
 )
 {
     if (!m_connected)
@@ -111,6 +113,8 @@ bool ControllerClient::GetNextHop(
     {
         json request;
 
+        decisionId = m_nextDecisionId++;
+        request["decision_id"] = decisionId;
         request["current_node"] = currentNode;
         request["destination"] = destination;
         request["available_neighbors"] = json::array();
@@ -222,6 +226,13 @@ bool ControllerClient::GetNextHop(
             return false;
         }
 
+        if (!result.contains("decision_id") ||
+            result["decision_id"].get<uint64_t>() != decisionId)
+        {
+            cerr << "ERROR: Controller decision ID mismatch." << endl;
+            return false;
+        }
+
         nextHop = static_cast<uint32_t>(selectedHop);
 
         return true;
@@ -231,6 +242,88 @@ bool ControllerClient::GetNextHop(
         cerr << "ERROR: Controller JSON error: "
              << error.what() << endl;
 
+        return false;
+    }
+}
+
+bool ControllerClient::SendFeedback(
+    uint64_t decisionId,
+    uint32_t previousNode,
+    uint32_t selectedNextHop,
+    uint32_t destination,
+    bool delivered
+)
+{
+    if (!m_connected)
+        return false;
+
+    try
+    {
+        json request;
+        request["type"] = "feedback";
+        request["decision_id"] = decisionId;
+        request["previous_node"] = previousNode;
+        request["selected_next_hop"] = selectedNextHop;
+        request["destination"] = destination;
+        request["delivered"] = delivered;
+
+        string message = request.dump() + "\n";
+
+        size_t totalSent = 0;
+        while (totalSent < message.size())
+        {
+            ssize_t sent = send(
+                m_socket,
+                message.data() + totalSent,
+                message.size() - totalSent,
+                MSG_NOSIGNAL
+            );
+
+            if (sent <= 0)
+            {
+                cerr << "ERROR: Failed to send feedback." << endl;
+                Disconnect();
+                return false;
+            }
+
+            totalSent += static_cast<size_t>(sent);
+        }
+
+        string response;
+        char buffer[1024];
+
+        while (response.find('\n') == string::npos)
+        {
+            ssize_t received = recv(m_socket, buffer, sizeof(buffer), 0);
+
+            if (received <= 0)
+            {
+                cerr << "ERROR: Failed to receive feedback acknowledgement."
+                     << endl;
+                Disconnect();
+                return false;
+            }
+
+            response.append(buffer, static_cast<size_t>(received));
+
+            if (response.size() > 65536)
+            {
+                Disconnect();
+                return false;
+            }
+        }
+
+        json result = json::parse(
+            response.substr(0, response.find('\n'))
+        );
+
+        return result.value("type", string()) == "feedback_ack"
+            && result.value("ok", false);
+    }
+    catch (const exception& error)
+    {
+        cerr << "ERROR: Feedback communication failed: "
+             << error.what() << endl;
         return false;
     }
 }

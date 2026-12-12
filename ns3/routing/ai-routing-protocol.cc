@@ -1,6 +1,9 @@
 #include "ai-routing-protocol.h"
 #include "dijkstra.h"
 
+#include "routing-decision-tag.h"
+#include "ns3/udp-header.h"
+
 #include "ns3/log.h"
 #include "ns3/net-device.h"
 #include "ns3/output-stream-wrapper.h"
@@ -97,9 +100,14 @@ Ptr<Ipv4Route>
 AiRoutingProtocol::SelectRoute(
     Ipv4Address destination,
     Ptr<const NetDevice> inputDevice,
-    Ptr<NetDevice> requestedOutputDevice
+    Ptr<NetDevice> requestedOutputDevice,
+    uint64_t& decisionId,
+    uint32_t& selectedNextHop
 )
 {
+    decisionId = 0;
+    selectedNextHop = UINT32_MAX;
+
     if (!m_ipv4 || !m_links || !m_graph)
         return nullptr;
 
@@ -118,19 +126,16 @@ AiRoutingProtocol::SelectRoute(
 
         uint32_t neighbor;
         uint32_t localIndex;
-        uint32_t remoteIndex;
 
         if (link.nodeA == m_nodeId)
         {
             neighbor = link.nodeB;
             localIndex = 0;
-            remoteIndex = 1;
         }
         else if (link.nodeB == m_nodeId)
         {
             neighbor = link.nodeA;
             localIndex = 1;
-            remoteIndex = 0;
         }
         else
         {
@@ -194,7 +199,8 @@ AiRoutingProtocol::SelectRoute(
             m_nodeId,
             static_cast<uint32_t>(destinationNode),
             neighbors,
-            nextHop
+            nextHop,
+            decisionId
         );
     }
 
@@ -247,6 +253,8 @@ AiRoutingProtocol::SelectRoute(
              << " controller selected next hop "
              << nextHop << endl;
     }
+
+    selectedNextHop = nextHop;
 
     for (const auto& link : *m_links)
     {
@@ -316,16 +324,51 @@ AiRoutingProtocol::RouteOutput(
         return nullptr;
     }
 
+    uint64_t decisionId = 0;
+    uint32_t selectedNextHop = UINT32_MAX;
+
     Ptr<Ipv4Route> route = SelectRoute(
         header.GetDestination(),
         nullptr,
-        outputDevice
+        outputDevice,
+        decisionId,
+        selectedNextHop
     );
 
     if (!route)
     {
         socketError = Socket::ERROR_NOROUTETOHOST;
         return nullptr;
+    }
+
+    // Track only the main UDP echo request flow on destination port 9.
+    if (header.GetProtocol() == 17 && decisionId != 0)
+    {
+        UdpHeader udpHeader;
+
+        if (packet->PeekHeader(udpHeader) &&
+            udpHeader.GetDestinationPort() == 9)
+        {
+            int destinationNode =
+                FindDestinationNode(header.GetDestination());
+
+            if (destinationNode >= 0)
+            {
+                RoutingDecisionTag tag;
+                tag.Set(
+                    decisionId,
+                    m_nodeId,
+                    selectedNextHop,
+                    static_cast<uint32_t>(destinationNode)
+                );
+                packet->AddPacketTag(tag);
+
+                cout << "[FEEDBACK TAG] Node " << m_nodeId
+                     << " decision " << decisionId
+                     << " -> next hop " << selectedNextHop
+                     << endl;
+            }
+        }
     }
 
     socketError = Socket::ERROR_NOTERROR;
@@ -343,8 +386,44 @@ AiRoutingProtocol::RouteInput(
     const ErrorCallback& errorCallback
 )
 {
+    bool trackedPacket = false;
+
+    // Exclude direct-link probes and UDP echo replies.
+    if (header.GetProtocol() == 17)
+    {
+        UdpHeader udpHeader;
+        trackedPacket =
+            packet->PeekHeader(udpHeader) &&
+            udpHeader.GetDestinationPort() == 9;
+    }
+
+    RoutingDecisionTag previousTag;
+    bool hasPreviousTag =
+        trackedPacket && packet->PeekPacketTag(previousTag);
+
+    // Final delivery at the destination.
     if (IsLocalAddress(header.GetDestination()))
     {
+        if (hasPreviousTag &&
+            previousTag.GetSelectedNextHop() == m_nodeId &&
+            previousTag.GetDestinationNode() == m_nodeId &&
+            m_controller && m_controller->IsConnected())
+        {
+            bool acknowledged = m_controller->SendFeedback(
+                previousTag.GetDecisionId(),
+                previousTag.GetPreviousNode(),
+                previousTag.GetSelectedNextHop(),
+                previousTag.GetDestinationNode(),
+                true
+            );
+
+            if (acknowledged)
+            {
+                cout << "[FEEDBACK] Final delivery acknowledged for decision "
+                     << previousTag.GetDecisionId() << endl;
+            }
+        }
+
         int32_t interface =
             FindLocalInterface(header.GetDestination());
 
@@ -366,10 +445,39 @@ AiRoutingProtocol::RouteInput(
         return true;
     }
 
+    // Arrival here confirms the preceding hop succeeded.
+    if (hasPreviousTag &&
+        previousTag.GetSelectedNextHop() == m_nodeId &&
+        m_controller && m_controller->IsConnected())
+    {
+        bool acknowledged = m_controller->SendFeedback(
+            previousTag.GetDecisionId(),
+            previousTag.GetPreviousNode(),
+            previousTag.GetSelectedNextHop(),
+            previousTag.GetDestinationNode(),
+            false
+        );
+
+        if (acknowledged)
+        {
+            cout << "[FEEDBACK] Successful hop "
+                 << previousTag.GetPreviousNode()
+                 << " -> " << m_nodeId
+                 << " for decision "
+                 << previousTag.GetDecisionId()
+                 << endl;
+        }
+    }
+
+    uint64_t decisionId = 0;
+    uint32_t selectedNextHop = UINT32_MAX;
+
     Ptr<Ipv4Route> route = SelectRoute(
         header.GetDestination(),
         inputDevice,
-        nullptr
+        nullptr,
+        decisionId,
+        selectedNextHop
     );
 
     if (!route)
@@ -382,7 +490,40 @@ AiRoutingProtocol::RouteInput(
         return true;
     }
 
-    unicastCallback(route, packet, header);
+    if (trackedPacket)
+    {
+        Ptr<Packet> forwardedPacket = packet->Copy();
+
+        RoutingDecisionTag oldTag;
+        forwardedPacket->RemovePacketTag(oldTag);
+
+        // Attach a new tag only for controller decisions.
+        if (decisionId != 0)
+        {
+            int destinationNode =
+                FindDestinationNode(header.GetDestination());
+
+            if (destinationNode >= 0)
+            {
+                RoutingDecisionTag newTag;
+                newTag.Set(
+                    decisionId,
+                    m_nodeId,
+                    selectedNextHop,
+                    static_cast<uint32_t>(destinationNode)
+                );
+
+                forwardedPacket->AddPacketTag(newTag);
+            }
+        }
+
+        unicastCallback(route, forwardedPacket, header);
+    }
+    else
+    {
+        unicastCallback(route, packet, header);
+    }
+
     return true;
 }
 
