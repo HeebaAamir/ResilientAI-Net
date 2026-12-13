@@ -1,8 +1,9 @@
+from pathlib import Path
 
 
 try:
     from .agent import QLearningAgent
-    from .environment import (
+    from .environment_fine_delay import (
         build_state,
         get_available_actions,
         get_link_info
@@ -10,12 +11,17 @@ try:
     from .q_table_storage import load_q_table, save_q_table
 except ImportError:
     from agent import QLearningAgent
-    from environment import (
+    from environment_fine_delay import (
         build_state,
         get_available_actions,
         get_link_info
     )
     from q_table_storage import load_q_table, save_q_table
+
+
+Q_LEARNING_DIR = Path(__file__).resolve().parent
+PRETRAINED_Q_TABLE = Q_LEARNING_DIR / "q_table_real_data_fine_delay.json"
+LIVE_Q_TABLE = Q_LEARNING_DIR / "q_table_live_metrics.json"
 
 
 class RoutingController:
@@ -69,7 +75,10 @@ class RoutingController:
         self.learning_updates = 0
 
         # Load previously trained Q-values, if available.
-        load_q_table(self.agent)
+        if LIVE_Q_TABLE.exists():
+            load_q_table(self.agent, LIVE_Q_TABLE)
+        else:
+            load_q_table(self.agent, PRETRAINED_Q_TABLE)
 
     def select_next_hop(self, request):
         """
@@ -109,7 +118,7 @@ class RoutingController:
             current_node,
             destination,
             neighbors,
-            include_metrics=False
+            include_metrics=True
         )
 
         valid_actions = get_available_actions(neighbors)
@@ -146,15 +155,16 @@ class RoutingController:
             action
         )
 
-        # Store all information needed to process later feedback.
-        self.pending_decisions[decision_id] = {
-            "state": state,
-            "action": action,
-            "current_node": current_node,
-            "destination": destination,
-            "link_id": link_id,
-            "link_weight": link_weight
-        }
+        # Store only decisions for traffic that will send feedback.
+        if request.get("track_feedback", False):
+            self.pending_decisions[decision_id] = {
+                "state": state,
+                "action": action,
+                "current_node": current_node,
+                "destination": destination,
+                "link_id": link_id,
+                "link_weight": link_weight
+            }
 
         return action
 
@@ -349,7 +359,7 @@ class RoutingController:
     def save(self):
         """Save the current Q-table to disk."""
 
-        save_q_table(self.agent)
+        save_q_table(self.agent, LIVE_Q_TABLE)
 
     def get_statistics(self):
         """Return basic information about the controller."""

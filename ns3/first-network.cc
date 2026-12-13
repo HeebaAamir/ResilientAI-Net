@@ -194,29 +194,36 @@ int main(int argc, char *argv[])
         numNodes, topology, nodes, sharedLinks, routingHelper
     );
 
-     // Attach packet monitoring callbacks
-    for (uint32_t i = 0; i < links.size(); i++){
-    NetDeviceContainer devices = links[i].devices;
+    // Attach and verify packet monitoring callbacks.
+    for (uint32_t i = 0; i < links.size(); i++)
+    {
+        NetDeviceContainer devices = links[i].devices;
 
-    Ptr<PointToPointNetDevice> deviceA =
-        DynamicCast<PointToPointNetDevice>(devices.Get(0));
+        Ptr<PointToPointNetDevice> deviceA =
+            DynamicCast<PointToPointNetDevice>(devices.Get(0));
+        Ptr<PointToPointNetDevice> deviceB =
+            DynamicCast<PointToPointNetDevice>(devices.Get(1));
 
-    Ptr<PointToPointNetDevice> deviceB =
-        DynamicCast<PointToPointNetDevice>(devices.Get(1));
+        NS_ABORT_MSG_IF(!deviceA || !deviceB,
+                        "Invalid point-to-point device on link " << i);
 
-    deviceA->TraceConnectWithoutContext("MacTx", MakeBoundCallback(&LinkTx, i));
-    deviceB->TraceConnectWithoutContext("MacTx", MakeBoundCallback(&LinkTx, i));
+        bool ok = true;
+        ok &= deviceA->TraceConnectWithoutContext("MacTx", MakeBoundCallback(&LinkTx, i));
+        ok &= deviceB->TraceConnectWithoutContext("MacTx", MakeBoundCallback(&LinkTx, i));
+        ok &= deviceA->TraceConnectWithoutContext("MacRx", MakeBoundCallback(&LinkRx, i));
+        ok &= deviceB->TraceConnectWithoutContext("MacRx", MakeBoundCallback(&LinkRx, i));
+        ok &= deviceA->TraceConnectWithoutContext("PhyRxDrop", MakeBoundCallback(&LinkDrop, i));
+        ok &= deviceB->TraceConnectWithoutContext("PhyRxDrop", MakeBoundCallback(&LinkDrop, i));
 
-    deviceA->TraceConnectWithoutContext("MacRx", MakeBoundCallback(&LinkRx, i));
-    deviceB->TraceConnectWithoutContext("MacRx", MakeBoundCallback(&LinkRx, i));
+        NS_ABORT_MSG_IF(!deviceA->GetQueue() || !deviceB->GetQueue(),
+                        "Missing device queue on link " << i);
 
-    deviceA->TraceConnectWithoutContext("PhyRxDrop", MakeBoundCallback(&LinkDrop, i));
-    deviceB->TraceConnectWithoutContext("PhyRxDrop", MakeBoundCallback(&LinkDrop, i));
+        ok &= deviceA->GetQueue()->TraceConnectWithoutContext("Drop", MakeBoundCallback(&LinkQueueDrop, i));
+        ok &= deviceB->GetQueue()->TraceConnectWithoutContext("Drop", MakeBoundCallback(&LinkQueueDrop, i));
 
-    deviceA->GetQueue()->TraceConnectWithoutContext("Drop", MakeBoundCallback(&LinkQueueDrop, i));
-    deviceB->GetQueue()->TraceConnectWithoutContext("Drop", MakeBoundCallback(&LinkQueueDrop, i));
-}
-    
+        NS_ABORT_MSG_IF(!ok, "Metric trace connection failed on link " << i);
+    }
+
     // Find a destination IP address on a link that will remain active
     Ipv4Address serverAddress;
     bool serverAddressFound = false;

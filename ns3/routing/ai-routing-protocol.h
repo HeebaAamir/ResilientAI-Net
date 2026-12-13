@@ -71,6 +71,7 @@ private:
         ns3::Ptr<const ns3::NetDevice> inputDevice,
         ns3::Ptr<ns3::NetDevice> requestedOutputDevice,
         uint64_t previousDecisionId,
+        bool trackFeedback,
         uint64_t& decisionId,
         uint32_t& selectedNextHop,
         uint32_t& selectedLinkId

@@ -46,7 +46,7 @@ bool ControllerClient::Connect()
 
     // Prevent indefinite waits if the Python controller stops responding.
     struct timeval timeout;
-    timeout.tv_sec = 2;
+    timeout.tv_sec = 30;
     timeout.tv_usec = 0;
 
     setsockopt(m_socket, SOL_SOCKET, SO_RCVTIMEO,
@@ -127,7 +127,16 @@ bool ControllerClient::ReceiveLine(string& line)
 
         if (received <= 0)
         {
-            cerr << "ERROR: Failed to receive controller response." << endl;
+            if (received == 0)
+            {
+                cerr << "ERROR: Controller closed the connection (recv returned 0)." << endl;
+            }
+            else
+            {
+                cerr << "ERROR: Controller receive failed: "
+                     << strerror(errno) << " (errno=" << errno << ")." << endl;
+            }
+
             Disconnect();
             return false;
         }
@@ -141,6 +150,7 @@ bool ControllerClient::GetNextHop(
     uint32_t destination,
     const vector<NeighborInfo>& neighbors,
     uint64_t previousDecisionId,
+    bool trackFeedback,
     uint32_t& nextHop,
     uint64_t& decisionId
 )
@@ -157,6 +167,7 @@ bool ControllerClient::GetNextHop(
         request["current_node"] = currentNode;
         request["destination"] = destination;
         request["previous_decision_id"] = previousDecisionId;
+    request["track_feedback"] = trackFeedback;
         request["available_neighbors"] = json::array();
 
         for (const auto& neighbor : neighbors)
@@ -204,7 +215,14 @@ bool ControllerClient::GetNextHop(
         if (!result.contains("decision_id") ||
             result["decision_id"].get<uint64_t>() != decisionId)
         {
-            cerr << "ERROR: Controller decision ID mismatch." << endl;
+            cerr << "ERROR: Controller decision ID mismatch. "
+                 << "Expected=" << decisionId
+                 << ", received="
+                 << (result.contains("decision_id")
+                     ? result["decision_id"].dump()
+                     : "MISSING")
+                 << ", response=" << result.dump()
+                 << endl;
             return false;
         }
 
@@ -305,14 +323,8 @@ bool ControllerClient::SendFeedback(
             totalSent += static_cast<size_t>(sent);
         }
 
-        string response;
-        if (!ReceiveLine(response))
-            return false;
-
-        json result = json::parse(response);
-
-        return result.value("type", string()) == "feedback_ack"
-            && result.value("ok", false);
+        // Feedback is fire-and-forget; the Python server sends no ACK.
+        return true;
     }
     catch (const exception& error)
     {

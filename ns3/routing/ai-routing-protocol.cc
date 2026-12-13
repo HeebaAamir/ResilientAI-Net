@@ -105,6 +105,7 @@ AiRoutingProtocol::SelectRoute(
     Ptr<const NetDevice> inputDevice,
     Ptr<NetDevice> requestedOutputDevice,
     uint64_t previousDecisionId,
+    bool trackFeedback,
     uint64_t& decisionId,
     uint32_t& selectedNextHop,
     uint32_t& selectedLinkId
@@ -251,6 +252,7 @@ AiRoutingProtocol::SelectRoute(
                 static_cast<uint32_t>(destinationNode),
                 neighbors,
                 previousDecisionId,
+                trackFeedback,
                 ignoredNextHop,
                 decisionId
             );
@@ -269,6 +271,7 @@ AiRoutingProtocol::SelectRoute(
             static_cast<uint32_t>(destinationNode),
             neighbors,
             previousDecisionId,
+            trackFeedback,
             nextHop,
             decisionId
         );
@@ -399,11 +402,21 @@ AiRoutingProtocol::RouteOutput(
     uint32_t selectedNextHop = UINT32_MAX;
     uint32_t selectedLinkId = UINT32_MAX;
 
+    bool trackFeedback = false;
+
+if (header.GetProtocol() == 17)
+{
+    UdpHeader udpHeader;
+    trackFeedback =
+        packet->PeekHeader(udpHeader) &&
+        udpHeader.GetDestinationPort() == 9;
+}
+
     Ptr<Ipv4Route> route = SelectRoute(
         header.GetDestination(),
         nullptr,
         outputDevice,
-        0,
+        0,trackFeedback,
         decisionId,
         selectedNextHop,
         selectedLinkId
@@ -557,6 +570,7 @@ AiRoutingProtocol::RouteInput(
         inputDevice,
         nullptr,
         hasPreviousTag ? previousTag.GetDecisionId() : 0,
+        trackedPacket,
         decisionId,
         selectedNextHop,
         selectedLinkId

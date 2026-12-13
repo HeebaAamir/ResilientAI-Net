@@ -36,6 +36,7 @@ public:
         uint32_t destination,
         const std::vector<NeighborInfo>& neighbors,
         uint64_t previousDecisionId,
+        bool trackFeedback,
         uint32_t& nextHop,
         uint64_t& decisionId
     );

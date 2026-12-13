@@ -100,10 +100,14 @@ bool InstallAiRoutes(
                 ? metric.delaySumMs / metric.delaySamples
                 : -1.0;
 
-            double lossRate =
-                (metric.txPackets + metric.queueDroppedPackets) > 0
-                ? static_cast<double>(metric.queueDroppedPackets) /
-                  (metric.txPackets + metric.queueDroppedPackets)
+            uint64_t totalDrops =
+                metric.droppedPackets + metric.queueDroppedPackets;
+
+            double lossRate = metric.txPackets > 0
+                ? std::min(
+                    1.0,
+                    static_cast<double>(totalDrops) / metric.txPackets
+                  )
                 : -1.0;
 
             uint32_t queueOccupancy = 0;
@@ -173,6 +177,7 @@ bool InstallAiRoutes(
                 destinationNode,
                 neighbors,
                 0,
+                false,
                 aiNextHop,
                 aiDecisionId))
         {

@@ -115,16 +115,11 @@ class RoutingRequestHandler(socketserver.StreamRequestHandler):
         # or wait for the next routing state.
         result = self.server.controller.process_feedback(feedback)
 
-        # Acknowledge the feedback so the C++ client can continue.
-        self.send_json({
-            "type": "feedback_ack",
-            "ok": result["ok"]
-        })
-
         print(
             f"Feedback {feedback['decision_id']}: "
             f"{result['message']}"
         )
+
 
     def send_json(self, data):
         """Serialize a dictionary and send it as one JSON message."""
@@ -179,6 +174,10 @@ def main():
         print("\nStopping routing server...")
 
     finally:
+        # Print learning statistics before shutting down.
+        print("===== FINAL Q-LEARNING STATISTICS =====")
+        print(server.controller.get_statistics())
+
         # Save learned Q-values before shutting down.
         server.controller.save()
 

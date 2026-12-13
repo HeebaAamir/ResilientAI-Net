@@ -91,7 +91,23 @@ def generate_episode_graph(rng=random):
         if rng.random() > FAILURE_PROBABILITY
     }
 
-    return build_graph(active_links)
+    graph = build_graph(active_links)
+
+    # Generate one consistent metric observation per active link.
+    # These values remain fixed for the entire episode.
+    link_metrics = {}
+
+    for link_id in active_links:
+        link_metrics[link_id] = {
+            "delay_ms": rng.uniform(1.0, 20.0),
+            "loss_rate": rng.choice(
+                [0.0, 0.01, 0.03, 0.07, 0.12]
+            ),
+            "queue_occupancy": rng.randint(0, 25),
+            "risk": None
+        }
+
+    return graph, link_metrics
 
 
 def get_link_info(current_node, neighbor_node):
@@ -136,7 +152,13 @@ def can_reach_destination(graph, start, destination):
     return False
 
 
-def get_neighbors(graph, current_node, destination, previous_node=None):
+def get_neighbors(
+    graph,
+    current_node,
+    destination,
+    previous_node=None,
+    link_metrics=None
+):
     """Return neighbors compatible with live ns-3 filtering."""
 
     neighbors = []
@@ -148,16 +170,37 @@ def get_neighbors(graph, current_node, destination, previous_node=None):
         if not can_reach_destination(graph, neighbor_id, destination):
             continue
 
+        link_id, _ = get_link_info(current_node, neighbor_id)
+
+        metrics = (
+            link_metrics.get(link_id, {})
+            if link_metrics is not None
+            else {}
+        )
+
         neighbors.append({
             "node_id": neighbor_id,
-            "delay_ms": -1,
-            "loss_rate": -1,
-            "queue_occupancy": -1,
-            "risk": None
+            "delay_ms": metrics.get("delay_ms", -1),
+            "loss_rate": metrics.get("loss_rate", -1),
+            "queue_occupancy": metrics.get("queue_occupancy", -1),
+            "risk": metrics.get("risk")
         })
 
     return neighbors
 
+
+def calculate_metric_penalty(neighbor):
+    """Calculate an experimental penalty from observed link metrics."""
+
+    delay = neighbor["delay_ms"]
+    loss = neighbor["loss_rate"]
+    queue = neighbor["queue_occupancy"]
+
+    return (
+        0.05 * delay
+        + 20.0 * loss
+        + 0.1 * queue
+    )
 
 
 # --------------------------------------------------
@@ -178,7 +221,7 @@ def run_training_episode(agent, source, destination, epsilon):
     """
 
     # Generate a random network with potentially failed links.
-    graph = generate_episode_graph()
+    graph, link_metrics = generate_episode_graph()
 
     current_node = source
     previous_node = None
@@ -195,7 +238,8 @@ def run_training_episode(agent, source, destination, epsilon):
             graph,
             current_node,
             destination,
-            previous_node
+            previous_node,
+            link_metrics
         )
 
         # No available neighbor means the route has failed.
@@ -227,8 +271,17 @@ def run_training_episode(agent, source, destination, epsilon):
             action
         )
 
-        # Each forwarding action receives a direct-link penalty.
-        reward = -float(link_weight)
+        # Penalize both direct topology cost and link conditions.
+        selected_neighbor = next(
+            item for item in neighbors
+            if item["node_id"] == action
+        )
+
+        metric_penalty = calculate_metric_penalty(
+            selected_neighbor
+        )
+
+        reward = -float(link_weight) - metric_penalty
 
         # Add the forwarding reward to the episode total.
         total_reward += reward
@@ -256,7 +309,8 @@ def run_training_episode(agent, source, destination, epsilon):
             graph,
             action,
             destination,
-            current_node
+            current_node,
+            link_metrics
         )
 
         # If no further move is possible, penalize the decision.
@@ -390,7 +444,7 @@ def evaluate_agent(agent, test_episodes=500):
         destination = test_rng.choice(list(range(10, 15)))
 
         # Both algorithms are tested on exactly this graph.
-        graph = generate_episode_graph(test_rng)
+        graph, link_metrics = generate_episode_graph(test_rng)
 
         # Calculate Dijkstra's result only for baseline comparison.
         optimal_cost = shortest_path(
@@ -415,7 +469,8 @@ def evaluate_agent(agent, test_episodes=500):
                 graph,
                 current_node,
                 destination,
-                previous_node
+                previous_node,
+                link_metrics
             )
 
             if not neighbors:
