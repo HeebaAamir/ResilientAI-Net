@@ -14,6 +14,8 @@ struct NeighborInfo
     double lossRate;
     uint32_t queueOccupancy;
     int pathCost;
+    uint32_t linkId = UINT32_MAX;
+    double weight = 0.0;
 };
 
 class ControllerClient
@@ -37,6 +39,7 @@ public:
         const std::vector<NeighborInfo>& neighbors,
         uint64_t previousDecisionId,
         bool trackFeedback,
+        double simulationTime,
         uint32_t& nextHop,
         uint64_t& decisionId
     );

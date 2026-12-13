@@ -1,5 +1,5 @@
 from pathlib import Path
-
+import math
 
 try:
     from .agent import QLearningAgent
@@ -9,6 +9,7 @@ try:
         get_link_info
     )
     from .q_table_storage import load_q_table, save_q_table
+    from .rf_predictor import LinkRiskPredictor
 except ImportError:
     from agent import QLearningAgent
     from environment_fine_delay import (
@@ -17,7 +18,7 @@ except ImportError:
         get_link_info
     )
     from q_table_storage import load_q_table, save_q_table
-
+    from rf_predictor import LinkRiskPredictor
 
 Q_LEARNING_DIR = Path(__file__).resolve().parent
 PRETRAINED_Q_TABLE = Q_LEARNING_DIR / "q_table_real_data_fine_delay.json"
@@ -52,6 +53,9 @@ class RoutingController:
             learning_rate=learning_rate,
             discount_factor=discount_factor
         )
+
+        # Load the trained Random Forest link-risk predictor.
+        self.rf_predictor = LinkRiskPredictor()
 
         # Probability of selecting a random available action.
         self.epsilon = epsilon
@@ -140,6 +144,65 @@ class RoutingController:
                 "completed as terminal failure."
             )
             return None
+
+        # Collect Random Forest link-risk predictions.
+        # RF is observation-only at this stage; Q-learning
+        # continues to make the routing decision.
+        self.last_link_risks = {}
+
+        try:
+            rf_time = float(request["simulation_time"])
+            if not math.isfinite(rf_time) or rf_time < 0:
+                raise ValueError("Invalid simulation time")
+        except (KeyError, TypeError, ValueError):
+            rf_time = None
+
+        if rf_time is not None:
+            for neighbor in neighbors:
+                if not isinstance(neighbor, dict):
+                    continue
+
+                try:
+                    link_id = int(neighbor["link_id"])
+                    delay_ms = float(neighbor["delay_ms"])
+                    queue_occ = float(neighbor["queue_occupancy"])
+                    weight = float(neighbor["weight"])
+
+                    if not 0 <= link_id < 4294967295:
+                        continue
+
+                    if not all(math.isfinite(value) for value in (
+                        delay_ms, queue_occ, weight
+                    )):
+                        continue
+
+                    if queue_occ < 0 or weight < 0:
+                        continue
+
+                    risk = self.rf_predictor.predict(
+                        link_id=link_id,
+                        simulation_time=rf_time,
+                        delay_ms=delay_ms,
+                        queue_occ=queue_occ,
+                        weight=weight
+                    )
+
+                    if math.isfinite(risk):
+                        self.last_link_risks[link_id] = risk
+
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    continue
+
+            if self.last_link_risks:
+                print(
+                    f"[RF-OBSERVE] t={rf_time:.2f} "
+                    f"link risks={self.last_link_risks}"
+                )
+        else:
+            print(
+                "[RF-OBSERVE] Missing or invalid simulation_time; "
+                "skipping RF predictions."
+            )
 
         # Select the next hop using epsilon-greedy selection.
         action = self.agent.choose_action(

@@ -151,6 +151,7 @@ bool ControllerClient::GetNextHop(
     const vector<NeighborInfo>& neighbors,
     uint64_t previousDecisionId,
     bool trackFeedback,
+    double simulationTime,
     uint32_t& nextHop,
     uint64_t& decisionId
 )
@@ -167,7 +168,8 @@ bool ControllerClient::GetNextHop(
         request["current_node"] = currentNode;
         request["destination"] = destination;
         request["previous_decision_id"] = previousDecisionId;
-    request["track_feedback"] = trackFeedback;
+        request["track_feedback"] = trackFeedback;
+        request["simulation_time"] = simulationTime;
         request["available_neighbors"] = json::array();
 
         for (const auto& neighbor : neighbors)
@@ -179,6 +181,8 @@ bool ControllerClient::GetNextHop(
             item["delay_ms"] = neighbor.delayMs;
             item["loss_rate"] = neighbor.lossRate;
             item["queue_occupancy"] = neighbor.queueOccupancy;
+            item["link_id"] = neighbor.linkId;
+            item["weight"] = neighbor.weight;
 
             request["available_neighbors"].push_back(item);
         }

@@ -10,6 +10,7 @@
 #include "ns3/net-device.h"
 #include "ns3/output-stream-wrapper.h"
 #include "ns3/packet.h"
+#include "ns3/simulator.h"
 
 #include <algorithm>
 #include <iostream>
@@ -235,7 +236,9 @@ AiRoutingProtocol::SelectRoute(
             delayMs,
             lossRate,
             queueOccupancy,
-            totalPathCost
+            totalPathCost,
+            link.linkId,
+            static_cast<double>(link.weight)
         });
     }
 
@@ -253,6 +256,7 @@ AiRoutingProtocol::SelectRoute(
                 neighbors,
                 previousDecisionId,
                 trackFeedback,
+                Simulator::Now().GetSeconds(),
                 ignoredNextHop,
                 decisionId
             );
@@ -272,6 +276,7 @@ AiRoutingProtocol::SelectRoute(
             neighbors,
             previousDecisionId,
             trackFeedback,
+            Simulator::Now().GetSeconds(),
             nextHop,
             decisionId
         );
