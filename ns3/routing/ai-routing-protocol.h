@@ -11,6 +11,7 @@
 #include "ns3/node.h"
 
 #include <memory>
+#include <map>
 #include <vector>
 
 class AiRoutingProtocol : public ns3::Ipv4RoutingProtocol
@@ -68,7 +69,12 @@ private:
     ns3::Ptr<ns3::Ipv4Route> SelectRoute(
         ns3::Ipv4Address destination,
         ns3::Ptr<const ns3::NetDevice> inputDevice,
-        ns3::Ptr<ns3::NetDevice> requestedOutputDevice
+        ns3::Ptr<ns3::NetDevice> requestedOutputDevice,
+        uint64_t previousDecisionId,
+        bool trackFeedback,
+        uint64_t& decisionId,
+        uint32_t& selectedNextHop,
+        uint32_t& selectedLinkId
     );
 
     uint32_t m_nodeId;
@@ -77,6 +83,7 @@ private:
     std::shared_ptr<std::vector<LinkInfo>> m_links;
     std::shared_ptr<std::vector<std::vector<int>>> m_graph;
     std::shared_ptr<ControllerClient> m_controller;
+    std::map<uint64_t, uint32_t> m_decisionLinks;
 };
 
 class AiRoutingHelper : public ns3::Ipv4RoutingHelper

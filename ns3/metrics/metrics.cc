@@ -47,6 +47,7 @@ void LinkDrop(uint32_t id, Ptr<const Packet> packet)
 void LinkQueueDrop(uint32_t id, Ptr<const Packet> packet)
 {
     linkMetrics[id].queueDroppedPackets++;
+    linkTxTimes.erase({id, packet->GetUid()});
 }
 
 // Collect flow-level metrics

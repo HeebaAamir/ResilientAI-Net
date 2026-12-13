@@ -4,6 +4,8 @@
 #include "ns3/core-module.h"
 #include "ns3/internet-module.h"
 #include "ns3/point-to-point-module.h"
+#include "ns3/error-model.h"
+
 
 #include <iostream>
 
@@ -104,6 +106,44 @@ void ChangeLinkDelay(NetDeviceContainer link, Time newDelay)
 
     cout << "Link delay changed to "
          << newDelay.GetMilliSeconds() << " ms at "
+         << Simulator::Now().GetSeconds() << " seconds"
+         << endl;
+}
+
+
+// Apply packet-level receive errors in both directions of a physical link.
+void ApplyLinkPacketLoss(NetDeviceContainer link, double errorRate)
+{
+    if (errorRate < 0.0 || errorRate > 1.0)
+    {
+        cerr << "ERROR: Invalid packet error rate: "
+             << errorRate << endl;
+        return;
+    }
+
+    for (uint32_t side = 0; side < 2; side++)
+    {
+        Ptr<PointToPointNetDevice> device =
+            DynamicCast<PointToPointNetDevice>(link.Get(side));
+
+        if (!device)
+        {
+            cerr << "ERROR: Could not access point-to-point device."
+                 << endl;
+            return;
+        }
+
+        Ptr<RateErrorModel> errorModel =
+            CreateObject<RateErrorModel>();
+
+        errorModel->SetUnit(RateErrorModel::ERROR_UNIT_PACKET);
+        errorModel->SetRate(errorRate);
+
+        device->SetReceiveErrorModel(errorModel);
+    }
+
+    cout << "Link packet error rate set to "
+         << errorRate * 100.0 << "% at "
          << Simulator::Now().GetSeconds() << " seconds"
          << endl;
 }

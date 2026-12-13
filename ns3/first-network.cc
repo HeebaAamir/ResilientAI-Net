@@ -42,6 +42,7 @@ int main(int argc, char *argv[])
     uint32_t degradationSteps = 3;
     uint32_t initialDelayMs = 5;
     uint32_t delayIncrementMs = 5;
+    double maximumPacketErrorRate = 0.10;
     // How long the simulation continues after the link fails
     double postFailureDuration = 5.0;
 
@@ -51,6 +52,10 @@ int main(int argc, char *argv[])
 
     // Time between consecutive UDP packets
     double trafficInterval = 0.1;
+
+    // Configurable traffic volumes for normal runs and short tests.
+    uint32_t mainPackets = 10000;
+    uint32_t probePackets = 10000;
 
     // Configure the random seed and independent simulation run.
     uint32_t seed = 1;
@@ -68,10 +73,15 @@ int main(int argc, char *argv[])
     cmd.AddValue("degradationSteps", "Number of degradation events", degradationSteps);
     cmd.AddValue("initialDelayMs", "Initial degraded link delay", initialDelayMs);
     cmd.AddValue("delayIncrementMs", "Delay increase at each step", delayIncrementMs);
+    cmd.AddValue("maximumPacketErrorRate",
+                 "Maximum packet error probability before link failure",
+                 maximumPacketErrorRate);
     // Allow the traffic endpoints to be selected from the command line
     cmd.AddValue("sourceNode", "Source node for network traffic", sourceNode);
     cmd.AddValue("destinationNode", "Destination node for network traffic", destinationNode);
     cmd.AddValue("trafficInterval", "Time between consecutive UDP packets", trafficInterval);
+    cmd.AddValue("mainPackets", "Number of main-flow UDP packets", mainPackets);
+    cmd.AddValue("probePackets", "Number of packets per direct-link probe", probePackets);
     cmd.AddValue("secondFailureTime", "Time at which the second link fails", secondFailureTime);
     cmd.AddValue("secondFailureNodeA", "First endpoint of the second failing link", secondFailureNodeA);
     cmd.AddValue("secondFailureNodeB", "Second endpoint of the second failing link", secondFailureNodeB);
@@ -90,7 +100,9 @@ int main(int argc, char *argv[])
     degradationSteps == 0 ||
     postFailureDuration <= 0 ||
     initialDelayMs == 0 ||
-    delayIncrementMs == 0) {
+    delayIncrementMs == 0 ||
+    maximumPacketErrorRate < 0.0 ||
+    maximumPacketErrorRate > 1.0) {
 
     cerr << "ERROR: Invalid simulation parameters!" << endl;
     return 1;
@@ -188,29 +200,36 @@ int main(int argc, char *argv[])
         numNodes, topology, nodes, sharedLinks, routingHelper
     );
 
-     // Attach packet monitoring callbacks
-    for (uint32_t i = 0; i < links.size(); i++){
-    NetDeviceContainer devices = links[i].devices;
+    // Attach and verify packet monitoring callbacks.
+    for (uint32_t i = 0; i < links.size(); i++)
+    {
+        NetDeviceContainer devices = links[i].devices;
 
-    Ptr<PointToPointNetDevice> deviceA =
-        DynamicCast<PointToPointNetDevice>(devices.Get(0));
+        Ptr<PointToPointNetDevice> deviceA =
+            DynamicCast<PointToPointNetDevice>(devices.Get(0));
+        Ptr<PointToPointNetDevice> deviceB =
+            DynamicCast<PointToPointNetDevice>(devices.Get(1));
 
-    Ptr<PointToPointNetDevice> deviceB =
-        DynamicCast<PointToPointNetDevice>(devices.Get(1));
+        NS_ABORT_MSG_IF(!deviceA || !deviceB,
+                        "Invalid point-to-point device on link " << i);
 
-    deviceA->TraceConnectWithoutContext("MacTx", MakeBoundCallback(&LinkTx, i));
-    deviceB->TraceConnectWithoutContext("MacTx", MakeBoundCallback(&LinkTx, i));
+        bool ok = true;
+        ok &= deviceA->TraceConnectWithoutContext("MacTx", MakeBoundCallback(&LinkTx, i));
+        ok &= deviceB->TraceConnectWithoutContext("MacTx", MakeBoundCallback(&LinkTx, i));
+        ok &= deviceA->TraceConnectWithoutContext("MacRx", MakeBoundCallback(&LinkRx, i));
+        ok &= deviceB->TraceConnectWithoutContext("MacRx", MakeBoundCallback(&LinkRx, i));
+        ok &= deviceA->TraceConnectWithoutContext("PhyRxDrop", MakeBoundCallback(&LinkDrop, i));
+        ok &= deviceB->TraceConnectWithoutContext("PhyRxDrop", MakeBoundCallback(&LinkDrop, i));
 
-    deviceA->TraceConnectWithoutContext("MacRx", MakeBoundCallback(&LinkRx, i));
-    deviceB->TraceConnectWithoutContext("MacRx", MakeBoundCallback(&LinkRx, i));
+        NS_ABORT_MSG_IF(!deviceA->GetQueue() || !deviceB->GetQueue(),
+                        "Missing device queue on link " << i);
 
-    deviceA->TraceConnectWithoutContext("PhyRxDrop", MakeBoundCallback(&LinkDrop, i));
-    deviceB->TraceConnectWithoutContext("PhyRxDrop", MakeBoundCallback(&LinkDrop, i));
+        ok &= deviceA->GetQueue()->TraceConnectWithoutContext("Drop", MakeBoundCallback(&LinkQueueDrop, i));
+        ok &= deviceB->GetQueue()->TraceConnectWithoutContext("Drop", MakeBoundCallback(&LinkQueueDrop, i));
 
-    deviceA->GetQueue()->TraceConnectWithoutContext("Drop", MakeBoundCallback(&LinkQueueDrop, i));
-    deviceB->GetQueue()->TraceConnectWithoutContext("Drop", MakeBoundCallback(&LinkQueueDrop, i));
-}
-    
+        NS_ABORT_MSG_IF(!ok, "Metric trace connection failed on link " << i);
+    }
+
     // Find a destination IP address on a link that will remain active
     Ipv4Address serverAddress;
     bool serverAddressFound = false;
@@ -333,7 +352,7 @@ int main(int argc, char *argv[])
     UdpEchoClientHelper client(serverAddress, 9);
 
     // Generate more frequent traffic for meaningful network measurements
-    client.SetAttribute("MaxPackets", UintegerValue(10000));
+    client.SetAttribute("MaxPackets", UintegerValue(mainPackets));
     client.SetAttribute("Interval", TimeValue(Seconds(trafficInterval)));
     client.SetAttribute("PacketSize", UintegerValue(1024));
 
@@ -359,7 +378,7 @@ int main(int argc, char *argv[])
             links[i].interfaces.GetAddress(1);
 
         UdpEchoClientHelper probeClient(probeAddress, probePort);
-        probeClient.SetAttribute("MaxPackets", UintegerValue(10000));
+        probeClient.SetAttribute("MaxPackets", UintegerValue(probePackets));
         probeClient.SetAttribute("Interval", TimeValue(Seconds(0.2)));
         probeClient.SetAttribute("PacketSize", UintegerValue(256));
 
@@ -396,6 +415,16 @@ int main(int argc, char *argv[])
         &ChangeLinkDelay,
         failureLink,
         MilliSeconds(delayMs)
+    );
+
+    double errorRate = maximumPacketErrorRate *
+        static_cast<double>(i + 1) / degradationSteps;
+
+    Simulator::Schedule(
+        Seconds(eventTime),
+        &ApplyLinkPacketLoss,
+        failureLink,
+        errorRate
     );
 }
 // Schedule the actual link failure

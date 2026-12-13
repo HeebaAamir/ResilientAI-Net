@@ -6,3 +6,9 @@ __pycache__/
 *.pcap
 *.tr
 build/
+
+# Generated simulation outputs and preliminary datasets
+first-network-flowmon.xml
+multi_failure_dataset_v3.csv
+network_dataset.csv
+resilientai_15node_dataset.csv

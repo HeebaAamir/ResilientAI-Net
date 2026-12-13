@@ -21,7 +21,8 @@ ControllerClient::ControllerClient(
     : m_host(host),
       m_port(port),
       m_socket(-1),
-      m_connected(false)
+      m_connected(false),
+      m_nextDecisionId(1)
 {
 }
 
@@ -45,7 +46,7 @@ bool ControllerClient::Connect()
 
     // Prevent indefinite waits if the Python controller stops responding.
     struct timeval timeout;
-    timeout.tv_sec = 2;
+    timeout.tv_sec = 30;
     timeout.tv_usec = 0;
 
     setsockopt(m_socket, SOL_SOCKET, SO_RCVTIMEO,
@@ -90,6 +91,7 @@ void ControllerClient::Disconnect()
     }
 
     m_connected = false;
+    m_receiveBuffer.clear();
 }
 
 bool ControllerClient::IsConnected() const
@@ -97,11 +99,60 @@ bool ControllerClient::IsConnected() const
     return m_connected;
 }
 
+bool ControllerClient::ReceiveLine(string& line)
+{
+    if (!m_connected)
+        return false;
+
+    while (true)
+    {
+        size_t newline = m_receiveBuffer.find('\n');
+
+        if (newline != string::npos)
+        {
+            line = m_receiveBuffer.substr(0, newline);
+            m_receiveBuffer.erase(0, newline + 1);
+            return true;
+        }
+
+        if (m_receiveBuffer.size() > 65536)
+        {
+            cerr << "ERROR: Controller response is too large." << endl;
+            Disconnect();
+            return false;
+        }
+
+        char buffer[1024];
+        ssize_t received = recv(m_socket, buffer, sizeof(buffer), 0);
+
+        if (received <= 0)
+        {
+            if (received == 0)
+            {
+                cerr << "ERROR: Controller closed the connection (recv returned 0)." << endl;
+            }
+            else
+            {
+                cerr << "ERROR: Controller receive failed: "
+                     << strerror(errno) << " (errno=" << errno << ")." << endl;
+            }
+
+            Disconnect();
+            return false;
+        }
+
+        m_receiveBuffer.append(buffer, static_cast<size_t>(received));
+    }
+}
+
 bool ControllerClient::GetNextHop(
     uint32_t currentNode,
     uint32_t destination,
     const vector<NeighborInfo>& neighbors,
-    uint32_t& nextHop
+    uint64_t previousDecisionId,
+    bool trackFeedback,
+    uint32_t& nextHop,
+    uint64_t& decisionId
 )
 {
     if (!m_connected)
@@ -111,8 +162,12 @@ bool ControllerClient::GetNextHop(
     {
         json request;
 
+        decisionId = m_nextDecisionId++;
+        request["decision_id"] = decisionId;
         request["current_node"] = currentNode;
         request["destination"] = destination;
+        request["previous_decision_id"] = previousDecisionId;
+    request["track_feedback"] = trackFeedback;
         request["available_neighbors"] = json::array();
 
         for (const auto& neighbor : neighbors)
@@ -152,39 +207,29 @@ bool ControllerClient::GetNextHop(
         }
 
         string response;
-        char buffer[1024];
+        if (!ReceiveLine(response))
+            return false;
 
-        while (response.find('\n') == string::npos)
+        json result = json::parse(response);
+
+        if (!result.contains("decision_id") ||
+            result["decision_id"].get<uint64_t>() != decisionId)
         {
-            ssize_t received = recv(
-                m_socket,
-                buffer,
-                sizeof(buffer),
-                0
-            );
-
-            if (received <= 0)
-            {
-                cerr << "ERROR: Failed to receive controller response." << endl;
-                Disconnect();
-                return false;
-            }
-
-            response.append(buffer, static_cast<size_t>(received));
-
-            if (response.size() > 65536)
-            {
-                cerr << "ERROR: Controller response is too large." << endl;
-                Disconnect();
-                return false;
-            }
+            cerr << "ERROR: Controller decision ID mismatch. "
+                 << "Expected=" << decisionId
+                 << ", received="
+                 << (result.contains("decision_id")
+                     ? result["decision_id"].dump()
+                     : "MISSING")
+                 << ", response=" << result.dump()
+                 << endl;
+            return false;
         }
 
-        size_t newline = response.find('\n');
-
-        json result = json::parse(
-            response.substr(0, newline)
-        );
+        if (result.value("no_route", false))
+        {
+            return false;
+        }
 
         if (!result.contains("next_hop") ||
             (!result["next_hop"].is_number_unsigned() &&
@@ -231,6 +276,60 @@ bool ControllerClient::GetNextHop(
         cerr << "ERROR: Controller JSON error: "
              << error.what() << endl;
 
+        return false;
+    }
+}
+
+bool ControllerClient::SendFeedback(
+    uint64_t decisionId,
+    uint32_t previousNode,
+    uint32_t selectedNextHop,
+    uint32_t destination,
+    bool delivered
+)
+{
+    if (!m_connected)
+        return false;
+
+    try
+    {
+        json request;
+        request["type"] = "feedback";
+        request["decision_id"] = decisionId;
+        request["previous_node"] = previousNode;
+        request["selected_next_hop"] = selectedNextHop;
+        request["destination"] = destination;
+        request["delivered"] = delivered;
+
+        string message = request.dump() + "\n";
+
+        size_t totalSent = 0;
+        while (totalSent < message.size())
+        {
+            ssize_t sent = send(
+                m_socket,
+                message.data() + totalSent,
+                message.size() - totalSent,
+                MSG_NOSIGNAL
+            );
+
+            if (sent <= 0)
+            {
+                cerr << "ERROR: Failed to send feedback." << endl;
+                Disconnect();
+                return false;
+            }
+
+            totalSent += static_cast<size_t>(sent);
+        }
+
+        // Feedback is fire-and-forget; the Python server sends no ACK.
+        return true;
+    }
+    catch (const exception& error)
+    {
+        cerr << "ERROR: Feedback communication failed: "
+             << error.what() << endl;
         return false;
     }
 }
