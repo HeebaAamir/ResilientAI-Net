@@ -78,8 +78,18 @@ class RoutingRequestHandler(socketserver.StreamRequestHandler):
         # and stores the decision for future feedback.
         next_hop = self.server.controller.select_next_hop(request)
 
-        # Return the selected next hop with the original decision ID.
-        # The decision ID allows the C++ client to match the response.
+        if next_hop is None:
+            self.send_json({
+                "decision_id": decision_id,
+                "no_route": True
+            })
+
+            print(
+                f"[NO ROUTE] Decision {decision_id}: "
+                f"node {request['current_node']}"
+            )
+            return
+
         response = {
             "decision_id": decision_id,
             "next_hop": next_hop

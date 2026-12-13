@@ -172,6 +172,7 @@ bool InstallAiRoutes(
                 current,
                 destinationNode,
                 neighbors,
+                0,
                 aiNextHop,
                 aiDecisionId))
         {

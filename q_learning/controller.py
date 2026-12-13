@@ -1,5 +1,4 @@
 
-from collections import defaultdict, deque
 
 try:
     from .agent import QLearningAgent
@@ -62,9 +61,9 @@ class RoutingController:
         # Stores decisions until feedback arrives from ns-3.
         self.pending_decisions = {}
 
-        # Stores decisions that reached an intermediate node.
-        # Key: (intermediate_node, destination).
-        self.awaiting_next_state = defaultdict(deque)
+        # Intermediate decisions awaiting their exact next-state observation.
+        # Key: the original routing decision ID.
+        self.awaiting_next_state = {}
 
         # Count the number of Q-learning updates.
         self.learning_updates = 0
@@ -86,6 +85,9 @@ class RoutingController:
         """
 
         decision_id = int(request["decision_id"])
+        previous_decision_id = int(
+            request.get("previous_decision_id", 0)
+        )
         current_node = int(request["current_node"])
         destination = int(request["destination"])
         neighbors = request["available_neighbors"]
@@ -106,7 +108,8 @@ class RoutingController:
         state = build_state(
             current_node,
             destination,
-            neighbors
+            neighbors,
+            include_metrics=False
         )
 
         valid_actions = get_available_actions(neighbors)
@@ -114,6 +117,7 @@ class RoutingController:
         # Complete an earlier transition if this node was reached
         # after a previous forwarding decision.
         self._complete_previous_transition(
+            previous_decision_id,
             current_node,
             destination,
             state,
@@ -121,9 +125,12 @@ class RoutingController:
         )
 
         if not valid_actions:
-            raise ValueError(
-                f"No available next hops at node {current_node}"
+            print(
+                f"[Q-LEARNING] No route at node {current_node}; "
+                f"previous decision {previous_decision_id} "
+                "completed as terminal failure."
             )
+            return None
 
         # Select the next hop using epsilon-greedy selection.
         action = self.agent.choose_action(
@@ -233,10 +240,8 @@ class RoutingController:
 
         # The packet reached an intermediate node.
         # Wait for the next routing request to obtain its state.
-        key = (selected_next_hop, destination)
-
-        # Keep the original decision and its direct link cost.
-        self.awaiting_next_state[key].append(decision)
+        # Preserve the exact decision until its next state arrives.
+        self.awaiting_next_state[decision_id] = decision
 
         return {
             "ok": True,
@@ -245,40 +250,44 @@ class RoutingController:
 
     def _complete_previous_transition(
         self,
+        previous_decision_id,
         current_node,
         destination,
         next_state,
         next_valid_actions
     ):
-        """
-        Complete an earlier decision when the packet reaches
-        an intermediate node and requests another routing decision.
+        """Complete only the exact preceding routing decision."""
 
-        FIFO association is used because the current C++ feedback
-        protocol does not contain a packet identifier.
-        """
-
-        key = (current_node, destination)
-
-        # Check whether an earlier decision is waiting for this state.
-        if not self.awaiting_next_state.get(key):
+        if previous_decision_id == 0:
             return
 
-        previous_decision = self.awaiting_next_state[key].popleft()
+        previous_decision = self.awaiting_next_state.get(
+            previous_decision_id
+        )
 
-        # Remove the queue if it is now empty.
-        if not self.awaiting_next_state[key]:
-            del self.awaiting_next_state[key]
+        if previous_decision is None:
+            raise ValueError(
+                f"Unknown previous decision ID: {previous_decision_id}"
+            )
 
-        # Retrieve the original direct link cost.
+        if previous_decision["action"] != current_node:
+            raise ValueError(
+                "Previous decision next hop does not match "
+                "the current node"
+            )
+
+        if previous_decision["destination"] != destination:
+            raise ValueError(
+                "Previous decision destination does not match"
+            )
+
+        # Remove only after validating the complete association.
+        self.awaiting_next_state.pop(previous_decision_id)
+
         link_cost = previous_decision["link_weight"]
-
-        # Calculate the forwarding reward.
         reward = self.forwarding_reward - link_cost
 
-        # No available next hop means the route has failed.
         if not next_valid_actions:
-
             self._update_agent(
                 state=previous_decision["state"],
                 action=previous_decision["action"],
@@ -287,10 +296,8 @@ class RoutingController:
                 next_valid_actions=[],
                 done=True
             )
-
             return
 
-        # Update the previous decision using the newly observed state.
         self._update_agent(
             state=previous_decision["state"],
             action=previous_decision["action"],
@@ -351,9 +358,6 @@ class RoutingController:
             "learned_states": len(self.agent.q_table),
             "learning_updates": self.learning_updates,
             "pending_decisions": len(self.pending_decisions),
-            "awaiting_next_state": sum(
-                len(queue)
-                for queue in self.awaiting_next_state.values()
-            ),
+            "awaiting_next_state": len(self.awaiting_next_state),
             "epsilon": self.epsilon
         }

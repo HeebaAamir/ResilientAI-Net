@@ -91,6 +91,7 @@ void ControllerClient::Disconnect()
     }
 
     m_connected = false;
+    m_receiveBuffer.clear();
 }
 
 bool ControllerClient::IsConnected() const
@@ -98,10 +99,48 @@ bool ControllerClient::IsConnected() const
     return m_connected;
 }
 
+bool ControllerClient::ReceiveLine(string& line)
+{
+    if (!m_connected)
+        return false;
+
+    while (true)
+    {
+        size_t newline = m_receiveBuffer.find('\n');
+
+        if (newline != string::npos)
+        {
+            line = m_receiveBuffer.substr(0, newline);
+            m_receiveBuffer.erase(0, newline + 1);
+            return true;
+        }
+
+        if (m_receiveBuffer.size() > 65536)
+        {
+            cerr << "ERROR: Controller response is too large." << endl;
+            Disconnect();
+            return false;
+        }
+
+        char buffer[1024];
+        ssize_t received = recv(m_socket, buffer, sizeof(buffer), 0);
+
+        if (received <= 0)
+        {
+            cerr << "ERROR: Failed to receive controller response." << endl;
+            Disconnect();
+            return false;
+        }
+
+        m_receiveBuffer.append(buffer, static_cast<size_t>(received));
+    }
+}
+
 bool ControllerClient::GetNextHop(
     uint32_t currentNode,
     uint32_t destination,
     const vector<NeighborInfo>& neighbors,
+    uint64_t previousDecisionId,
     uint32_t& nextHop,
     uint64_t& decisionId
 )
@@ -117,6 +156,7 @@ bool ControllerClient::GetNextHop(
         request["decision_id"] = decisionId;
         request["current_node"] = currentNode;
         request["destination"] = destination;
+        request["previous_decision_id"] = previousDecisionId;
         request["available_neighbors"] = json::array();
 
         for (const auto& neighbor : neighbors)
@@ -156,39 +196,22 @@ bool ControllerClient::GetNextHop(
         }
 
         string response;
-        char buffer[1024];
+        if (!ReceiveLine(response))
+            return false;
 
-        while (response.find('\n') == string::npos)
+        json result = json::parse(response);
+
+        if (!result.contains("decision_id") ||
+            result["decision_id"].get<uint64_t>() != decisionId)
         {
-            ssize_t received = recv(
-                m_socket,
-                buffer,
-                sizeof(buffer),
-                0
-            );
-
-            if (received <= 0)
-            {
-                cerr << "ERROR: Failed to receive controller response." << endl;
-                Disconnect();
-                return false;
-            }
-
-            response.append(buffer, static_cast<size_t>(received));
-
-            if (response.size() > 65536)
-            {
-                cerr << "ERROR: Controller response is too large." << endl;
-                Disconnect();
-                return false;
-            }
+            cerr << "ERROR: Controller decision ID mismatch." << endl;
+            return false;
         }
 
-        size_t newline = response.find('\n');
-
-        json result = json::parse(
-            response.substr(0, newline)
-        );
+        if (result.value("no_route", false))
+        {
+            return false;
+        }
 
         if (!result.contains("next_hop") ||
             (!result["next_hop"].is_number_unsigned() &&
@@ -223,13 +246,6 @@ bool ControllerClient::GetNextHop(
         {
             cerr << "ERROR: Controller selected a node that is not "
                  << "an available neighbor." << endl;
-            return false;
-        }
-
-        if (!result.contains("decision_id") ||
-            result["decision_id"].get<uint64_t>() != decisionId)
-        {
-            cerr << "ERROR: Controller decision ID mismatch." << endl;
             return false;
         }
 
@@ -290,32 +306,10 @@ bool ControllerClient::SendFeedback(
         }
 
         string response;
-        char buffer[1024];
+        if (!ReceiveLine(response))
+            return false;
 
-        while (response.find('\n') == string::npos)
-        {
-            ssize_t received = recv(m_socket, buffer, sizeof(buffer), 0);
-
-            if (received <= 0)
-            {
-                cerr << "ERROR: Failed to receive feedback acknowledgement."
-                     << endl;
-                Disconnect();
-                return false;
-            }
-
-            response.append(buffer, static_cast<size_t>(received));
-
-            if (response.size() > 65536)
-            {
-                Disconnect();
-                return false;
-            }
-        }
-
-        json result = json::parse(
-            response.substr(0, response.find('\n'))
-        );
+        json result = json::parse(response);
 
         return result.value("type", string()) == "feedback_ack"
             && result.value("ok", false);

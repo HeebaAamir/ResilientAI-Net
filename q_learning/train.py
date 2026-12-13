@@ -116,29 +116,40 @@ def get_link_info(current_node, neighbor_node):
     )
 
 
-def get_neighbors(graph, current_node, visited):
-    """
-    Return all available, unvisited neighboring nodes.
+def can_reach_destination(graph, start, destination):
+    """Check reachability using active episode links."""
 
-    IMPORTANT:
-    We do not check whether a neighbor can eventually reach
-    the destination. Q-learning must discover that through
-    its own experience rather than receiving Dijkstra's answer.
-    """
+    visited = {start}
+    stack = [start]
+
+    while stack:
+        current = stack.pop()
+
+        if current == destination:
+            return True
+
+        for neighbor, _ in graph[current]:
+            if neighbor not in visited:
+                visited.add(neighbor)
+                stack.append(neighbor)
+
+    return False
+
+
+def get_neighbors(graph, current_node, destination, previous_node=None):
+    """Return neighbors compatible with live ns-3 filtering."""
 
     neighbors = []
 
     for neighbor_id, link_weight in graph[current_node]:
+        if neighbor_id == previous_node:
+            continue
 
-        # Avoid revisiting nodes and creating routing loops.
-        if neighbor_id in visited:
+        if not can_reach_destination(graph, neighbor_id, destination):
             continue
 
         neighbors.append({
             "node_id": neighbor_id,
-
-            # Delay, loss, queue and RF risk are not available
-            # in this standalone training experiment.
             "delay_ms": -1,
             "loss_rate": -1,
             "queue_occupancy": -1,
@@ -146,6 +157,7 @@ def get_neighbors(graph, current_node, visited):
         })
 
     return neighbors
+
 
 
 # --------------------------------------------------
@@ -169,7 +181,7 @@ def run_training_episode(agent, source, destination, epsilon):
     graph = generate_episode_graph()
 
     current_node = source
-    visited = {source}
+    previous_node = None
     total_reward = 0.0
 
     for step in range(MAX_STEPS):
@@ -182,7 +194,8 @@ def run_training_episode(agent, source, destination, epsilon):
         neighbors = get_neighbors(
             graph,
             current_node,
-            visited
+            destination,
+            previous_node
         )
 
         # No available neighbor means the route has failed.
@@ -238,13 +251,12 @@ def run_training_episode(agent, source, destination, epsilon):
             return total_reward, True
 
         # Record the visited node to prevent routing loops.
-        visited.add(action)
-
-        # Observe the available neighbors at the next node.
+        # Observe neighbors from the selected next node.
         next_neighbors = get_neighbors(
             graph,
             action,
-            visited
+            destination,
+            current_node
         )
 
         # If no further move is possible, penalize the decision.
@@ -293,6 +305,7 @@ def run_training_episode(agent, source, destination, epsilon):
             done=False
         )
 
+        previous_node = current_node
         current_node = action
 
     return total_reward + FAILURE_REWARD, False
@@ -388,7 +401,7 @@ def evaluate_agent(agent, test_episodes=500):
 
         # Evaluate Q-learning independently.
         current_node = source
-        visited = {source}
+        previous_node = None
         route_cost = 0.0
         reached = False
 
@@ -401,7 +414,8 @@ def evaluate_agent(agent, test_episodes=500):
             neighbors = get_neighbors(
                 graph,
                 current_node,
-                visited
+                destination,
+                previous_node
             )
 
             if not neighbors:
@@ -437,7 +451,7 @@ def evaluate_agent(agent, test_episodes=500):
                 reached = True
                 break
 
-            visited.add(action)
+            previous_node = current_node
             current_node = action
 
         # Count successful Q-learning deliveries.

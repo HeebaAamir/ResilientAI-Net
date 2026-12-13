@@ -128,7 +128,7 @@ def get_risk_category(risk):
 
 
 
-def build_state(current_node, destination, neighbors):
+def build_state(current_node, destination, neighbors, include_metrics=True):
     """
     Build the Q-learning state using direct topology information
     and available network metrics.
@@ -147,12 +147,19 @@ def build_state(current_node, destination, neighbors):
             neighbor_id
         )
 
-        # Read network metrics.
-        # Unknown values are represented by -1 or None.
-        delay = neighbor.get("delay_ms", -1)
-        loss = neighbor.get("loss_rate", -1)
-        queue = neighbor.get("queue_occupancy", -1)
-        risk = neighbor.get("risk", None)
+        # Training currently uses unknown metric categories.
+        # Keep live states compatible until metric-aware training
+        # and RF risk integration are implemented.
+        if include_metrics:
+            delay = neighbor.get("delay_ms", -1)
+            loss = neighbor.get("loss_rate", -1)
+            queue = neighbor.get("queue_occupancy", -1)
+            risk = neighbor.get("risk", None)
+        else:
+            delay = -1
+            loss = -1
+            queue = -1
+            risk = None
 
         # Build the state using direct link information only.
         neighbor_state = (

@@ -104,6 +104,7 @@ AiRoutingProtocol::SelectRoute(
     Ipv4Address destination,
     Ptr<const NetDevice> inputDevice,
     Ptr<NetDevice> requestedOutputDevice,
+    uint64_t previousDecisionId,
     uint64_t& decisionId,
     uint32_t& selectedNextHop,
     uint32_t& selectedLinkId
@@ -238,7 +239,25 @@ AiRoutingProtocol::SelectRoute(
     }
 
     if (neighbors.empty())
+    {
+        // Complete the preceding Q-learning transition as a terminal failure.
+        if (previousDecisionId != 0 &&
+            m_controller && m_controller->IsConnected())
+        {
+            uint32_t ignoredNextHop = UINT32_MAX;
+
+            m_controller->GetNextHop(
+                m_nodeId,
+                static_cast<uint32_t>(destinationNode),
+                neighbors,
+                previousDecisionId,
+                ignoredNextHop,
+                decisionId
+            );
+        }
+
         return nullptr;
+    }
 
     uint32_t nextHop = UINT32_MAX;
     bool controllerSelected = false;
@@ -249,6 +268,7 @@ AiRoutingProtocol::SelectRoute(
             m_nodeId,
             static_cast<uint32_t>(destinationNode),
             neighbors,
+            previousDecisionId,
             nextHop,
             decisionId
         );
@@ -383,6 +403,7 @@ AiRoutingProtocol::RouteOutput(
         header.GetDestination(),
         nullptr,
         outputDevice,
+        0,
         decisionId,
         selectedNextHop,
         selectedLinkId
@@ -535,6 +556,7 @@ AiRoutingProtocol::RouteInput(
         header.GetDestination(),
         inputDevice,
         nullptr,
+        hasPreviousTag ? previousTag.GetDecisionId() : 0,
         decisionId,
         selectedNextHop,
         selectedLinkId
