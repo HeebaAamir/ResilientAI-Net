@@ -42,6 +42,7 @@ int main(int argc, char *argv[])
     uint32_t degradationSteps = 3;
     uint32_t initialDelayMs = 5;
     uint32_t delayIncrementMs = 5;
+    double maximumPacketErrorRate = 0.10;
     // How long the simulation continues after the link fails
     double postFailureDuration = 5.0;
 
@@ -72,6 +73,9 @@ int main(int argc, char *argv[])
     cmd.AddValue("degradationSteps", "Number of degradation events", degradationSteps);
     cmd.AddValue("initialDelayMs", "Initial degraded link delay", initialDelayMs);
     cmd.AddValue("delayIncrementMs", "Delay increase at each step", delayIncrementMs);
+    cmd.AddValue("maximumPacketErrorRate",
+                 "Maximum packet error probability before link failure",
+                 maximumPacketErrorRate);
     // Allow the traffic endpoints to be selected from the command line
     cmd.AddValue("sourceNode", "Source node for network traffic", sourceNode);
     cmd.AddValue("destinationNode", "Destination node for network traffic", destinationNode);
@@ -96,7 +100,9 @@ int main(int argc, char *argv[])
     degradationSteps == 0 ||
     postFailureDuration <= 0 ||
     initialDelayMs == 0 ||
-    delayIncrementMs == 0) {
+    delayIncrementMs == 0 ||
+    maximumPacketErrorRate < 0.0 ||
+    maximumPacketErrorRate > 1.0) {
 
     cerr << "ERROR: Invalid simulation parameters!" << endl;
     return 1;
@@ -409,6 +415,16 @@ int main(int argc, char *argv[])
         &ChangeLinkDelay,
         failureLink,
         MilliSeconds(delayMs)
+    );
+
+    double errorRate = maximumPacketErrorRate *
+        static_cast<double>(i + 1) / degradationSteps;
+
+    Simulator::Schedule(
+        Seconds(eventTime),
+        &ApplyLinkPacketLoss,
+        failureLink,
+        errorRate
     );
 }
 // Schedule the actual link failure

@@ -22,4 +22,10 @@ void FailLink(
 
 void ChangeLinkDelay(ns3::NetDeviceContainer link, ns3::Time newDelay);
 
+
+void ApplyLinkPacketLoss(
+    ns3::NetDeviceContainer link,
+    double errorRate
+);
+
 #endif
