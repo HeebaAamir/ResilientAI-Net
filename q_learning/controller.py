@@ -45,7 +45,8 @@ class RoutingController:
         success_reward=20.0,
         forwarding_reward=0.0,
         failure_reward=-20.0,
-        save_interval=50
+        save_interval=50,
+        rf_q_gap=0.16
     ):
 
         # Create the Q-learning agent.
@@ -59,6 +60,9 @@ class RoutingController:
 
         # Probability of selecting a random available action.
         self.epsilon = epsilon
+
+        # Maximum Q-value difference for RF-assisted tie-breaking.
+        self.rf_q_gap = rf_q_gap
 
         # Reward settings.
         self.success_reward = success_reward
@@ -146,8 +150,8 @@ class RoutingController:
             return None
 
         # Collect Random Forest link-risk predictions.
-        # RF is observation-only at this stage; Q-learning
-        # continues to make the routing decision.
+        # RF assists Q-learning among candidates within rf_q_gap
+        # of the best learned Q-value.
         self.last_link_risks = {}
 
         try:
@@ -204,12 +208,41 @@ class RoutingController:
                 "skipping RF predictions."
             )
 
-        # Select the next hop using epsilon-greedy selection.
+
+        # Map RF link-risk predictions to available next-hop actions.
+        risk_by_action = {}
+
+        for candidate in valid_actions:
+            try:
+                candidate_link_id, _ = get_link_info(
+                    current_node,
+                    candidate
+                )
+
+                if candidate_link_id in self.last_link_risks:
+                    risk_by_action[candidate] = (
+                        self.last_link_risks[candidate_link_id]
+                    )
+
+            except ValueError:
+                continue
+
+        # Select the next hop using Q-learning with RF-assisted
+        # risk selection among actions with sufficiently close Q-values.
         action = self.agent.choose_action(
             state,
             valid_actions,
-            self.epsilon
+            self.epsilon,
+            risk_by_action=risk_by_action,
+            rf_q_gap=self.rf_q_gap
         )
+
+        if action in risk_by_action:
+            print(
+                f"[RF-ROUTE] node={current_node} "
+                f"selected_next_hop={action} "
+                f"predicted_risk={risk_by_action[action]:.4f}"
+            )
 
         # Obtain the actual direct link cost from the topology.
         # Do not use the incoming path_cost value from ns-3.

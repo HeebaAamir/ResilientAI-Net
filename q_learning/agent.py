@@ -86,19 +86,25 @@ class QLearningAgent:
 
         return self.q_table[state][action]
 
-    def choose_action(self, state, valid_actions, epsilon):
+    def choose_action(
+        self,
+        state,
+        valid_actions,
+        epsilon,
+        risk_by_action=None,
+        rf_q_gap=0.0
+    ):
 
         if not valid_actions:
             return None
 
-        # Ensure unseen metric-aware states inherit existing knowledge.
         self._ensure_state(state)
 
-        # Exploration: choose a random available action.
+        # Preserve epsilon-greedy exploration.
         if random.random() < epsilon:
             return random.choice(valid_actions)
 
-        # Exploitation: choose the neighbor with the highest Q-value.
+        # Calculate learned Q-values.
         q_values = {
             action: self.get_q_value(state, action)
             for action in valid_actions
@@ -106,13 +112,54 @@ class QLearningAgent:
 
         best_value = max(q_values.values())
 
-        # Randomly break ties between equally good actions.
+        # Original Q-learning decision.
         best_actions = [
-            action for action, value in q_values.items()
+            action
+            for action, value in q_values.items()
             if value == best_value
         ]
 
-        return random.choice(best_actions)
+        q_learning_choice = random.choice(best_actions)
+
+        # Find actions sufficiently close to the best Q-value.
+        candidate_actions = [
+            action
+            for action, value in q_values.items()
+            if best_value - value <= rf_q_gap
+        ]
+
+        # RF assists only when all candidates have predictions.
+        if risk_by_action:
+            available_risks = {
+                action: risk_by_action[action]
+                for action in candidate_actions
+                if action in risk_by_action
+            }
+
+            if (
+                available_risks
+                and len(available_risks) == len(candidate_actions)
+            ):
+                lowest_risk = min(available_risks.values())
+
+                safest_actions = [
+                    action
+                    for action, risk in available_risks.items()
+                    if risk == lowest_risk
+                ]
+
+                selected_action = random.choice(safest_actions)
+
+                if selected_action != q_learning_choice:
+                    print(
+                        f"[RF-OVERRIDE] Q-learning={q_learning_choice} "
+                        f"RF-assisted={selected_action}"
+                    )
+
+                return selected_action
+
+        # Fall back to the original Q-learning decision.
+        return q_learning_choice
 
     def update(self, state, action, reward, next_state,
                next_valid_actions, done=False):
