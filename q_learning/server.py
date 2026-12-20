@@ -1,5 +1,7 @@
 
 import json
+import os
+import random
 import socketserver
 
 try:
@@ -146,6 +148,12 @@ class RoutingTCPServer(socketserver.TCPServer):
 
     def __init__(self, server_address, handler_class):
         super().__init__(server_address, handler_class)
+
+        # Seed Python randomness for reproducible controlled experiments.
+        seed_value = os.environ.get("RESILIENTAI_RANDOM_SEED")
+        if seed_value is not None:
+            random.seed(int(seed_value))
+            print(f"[SERVER] Python random seed: {seed_value}")
 
         # Create one controller for processing all routing requests
         # and feedback during the simulation.
