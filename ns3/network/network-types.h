@@ -7,6 +7,15 @@
 
 #include <cstdint>
 
+// Shared configuration used to identify the main application flow.
+struct MainFlowConfig
+{
+    uint32_t sourceNode = 0;
+    uint32_t destinationNode = 0;
+    ns3::Ipv4Address serverAddress;
+    bool serverAddressSet = false;
+};
+
 // Describes a network link before it is installed
 struct LinkSpec
 {
@@ -33,6 +42,7 @@ struct LinkInfo
 struct LinkMetrics
 {
     uint64_t txPackets = 0;
+    uint64_t mainFlowTxPackets = 0;
     uint64_t droppedPackets = 0;
     uint64_t queueDroppedPackets = 0;
     double delaySumMs = 0;

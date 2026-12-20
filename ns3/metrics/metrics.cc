@@ -1,9 +1,13 @@
 
 #include "metrics.h"
+#include "../routing/routing-decision-tag.h"
 #include "ns3/point-to-point-module.h"
 #include <fstream>
 #include <sstream>
 #include <algorithm>
+#include "ns3/ipv4-header.h"
+#include "ns3/udp-header.h"
+#include "ns3/ppp-header.h"
 
 using namespace std;
 using namespace ns3;
@@ -12,11 +16,87 @@ using namespace ns3;
 map<uint32_t, LinkMetrics> linkMetrics;
 map<pair<uint32_t, uint64_t>, Time> linkTxTimes;
 
+struct QueueOccupancyState
+{
+    uint32_t currentPackets = 0;
+    uint32_t peakPackets = 0;
+    double occupancyTimeArea = 0.0;
+    Time lastUpdate;
+    Time intervalStart;
+};
+
+static map<uint32_t, QueueOccupancyState> queueOccupancy;
+
+static void UpdateQueueOccupancy(uint32_t id, Time now)
+{
+    auto it = queueOccupancy.find(id);
+    NS_ABORT_MSG_IF(it == queueOccupancy.end(),
+                    "Queue tracking not initialized for link " << id);
+
+    QueueOccupancyState& state = it->second;
+    Time elapsed = now - state.lastUpdate;
+
+    NS_ABORT_MSG_IF(elapsed < Seconds(0),
+                    "Queue tracking time moved backwards for link " << id);
+
+    state.occupancyTimeArea +=
+        state.currentPackets * elapsed.GetSeconds();
+    state.lastUpdate = now;
+}
+
+void InitializeLinkQueueTracking(uint32_t id, uint32_t initialPackets)
+{
+    QueueOccupancyState state;
+    state.currentPackets = initialPackets;
+    state.peakPackets = initialPackets;
+    state.lastUpdate = Simulator::Now();
+    state.intervalStart = Simulator::Now();
+    queueOccupancy[id] = state;
+}
+
+void LinkQueueEnqueue(uint32_t id, Ptr<const Packet> packet)
+{
+    (void)packet;
+    UpdateQueueOccupancy(id, Simulator::Now());
+
+    QueueOccupancyState& state = queueOccupancy.at(id);
+    ++state.currentPackets;
+    state.peakPackets = max(state.peakPackets, state.currentPackets);
+}
+
+void LinkQueueDequeue(uint32_t id, Ptr<const Packet> packet)
+{
+    (void)packet;
+    UpdateQueueOccupancy(id, Simulator::Now());
+
+    QueueOccupancyState& state = queueOccupancy.at(id);
+    NS_ABORT_MSG_IF(state.currentPackets == 0,
+                    "Queue occupancy underflow on link " << id);
+    --state.currentPackets;
+}
+
 // Packet transmission callback
 void LinkTx(uint32_t id, Ptr<const Packet> packet)
 {
     linkMetrics[id].txPackets++;
     linkTxTimes[{id, packet->GetUid()}] = Simulator::Now();
+
+    Ptr<Packet> copy = packet->Copy();
+
+    PppHeader ppp;
+    if (copy->RemoveHeader(ppp) == 0 || ppp.GetProtocol() != 0x0021)
+        return;
+
+    Ipv4Header ipv4;
+    if (copy->RemoveHeader(ipv4) == 0 || ipv4.GetProtocol() != 17)
+        return;
+
+    UdpHeader udp;
+    if (copy->RemoveHeader(udp) == 0)
+        return;
+
+    if (udp.GetSourcePort() == 9 || udp.GetDestinationPort() == 9)
+        linkMetrics[id].mainFlowTxPackets++;
 }
 
 // Packet reception callback
@@ -36,9 +116,65 @@ void LinkRx(uint32_t id, Ptr<const Packet> packet)
     }
 }
 
+// Diagnostic for tagged main-flow packet drops across all links.
+static void LogMainFlowDrop(
+    const char* dropType,
+    uint32_t id,
+    Ptr<const Packet> packet
+)
+{
+    Ptr<Packet> copy = packet->Copy();
+
+    // Point-to-point device traces may expose the PPP header.
+    PppHeader ppp;
+    if (copy->PeekHeader(ppp) > 0 && ppp.GetProtocol() == 0x0021)
+        copy->RemoveHeader(ppp);
+
+    Ipv4Header ipv4;
+    if (copy->RemoveHeader(ipv4) == 0 || ipv4.GetProtocol() != 17)
+        return;
+
+    UdpHeader udp;
+    if (copy->RemoveHeader(udp) == 0)
+        return;
+
+    uint16_t sourcePort = udp.GetSourcePort();
+    uint16_t destinationPort = udp.GetDestinationPort();
+
+    // Include requests and replies belonging to UDP port 9.
+    if (sourcePort != 9 && destinationPort != 9)
+        return;
+
+    RoutingDecisionTag tag;
+    bool hasTag = packet->PeekPacketTag(tag);
+
+    // Only report packets tracked by the routing-decision system.
+    if (!hasTag)
+        return;
+
+    cout << "[DROP DIAGNOSTIC]"
+         << " type=" << dropType
+         << " time=" << Simulator::Now().GetSeconds()
+         << " link=" << id
+         << " uid=" << packet->GetUid()
+         << " direction="
+         << (destinationPort == 9 ? "REQUEST" : "REPLY")
+         << " src=" << ipv4.GetSource()
+         << ":" << sourcePort
+         << " dst=" << ipv4.GetDestination()
+         << ":" << destinationPort
+         << " decision=" << tag.GetDecisionId()
+         << " previous=" << tag.GetPreviousNode()
+         << " next=" << tag.GetSelectedNextHop()
+         << " destination_node=" << tag.GetDestinationNode()
+         << endl;
+}
+
 // Link packet-drop callback
 void LinkDrop(uint32_t id, Ptr<const Packet> packet)
 {
+    LogMainFlowDrop("PHY", id, packet);
+
     linkMetrics[id].droppedPackets++;
     linkTxTimes.erase({id, packet->GetUid()});
 }
@@ -46,6 +182,8 @@ void LinkDrop(uint32_t id, Ptr<const Packet> packet)
 // Queue packet-drop callback
 void LinkQueueDrop(uint32_t id, Ptr<const Packet> packet)
 {
+    LogMainFlowDrop("QUEUE", id, packet);
+
     linkMetrics[id].queueDroppedPackets++;
     linkTxTimes.erase({id, packet->GetUid()});
 }
@@ -178,7 +316,7 @@ void CollectLinkMetrics(
 {
     double now = Simulator::Now().GetSeconds();
 
-    const string filename = "resilientai_15node_dataset.csv";
+    const string filename = "data/resilientai_15node_queue_dataset_bidirectional.csv";
 
     bool exists = ifstream(filename).good();
     ofstream file(filename, ios::app);
@@ -192,8 +330,13 @@ void CollectLinkMetrics(
     if (!exists)
     {
         file << "run_id,time,link_id,node_a,node_b,weight,"
-             << "delay_ms,loss_rate,queue_occ,link_up,future_failure\n";
+             << "delay_ms,loss_rate,queue_occ,queue_occ_avg,queue_occ_peak,"
+             << "link_up,future_failure,main_flow_tx_packets_bidirectional\n";
     }
+
+    uint32_t mismatchLinks = 0;
+    uint32_t invalidQueueLinks = 0;
+    uint32_t maxQueueMismatch = 0;
 
     for (auto& link : *links)
     {
@@ -213,8 +356,22 @@ void CollectLinkMetrics(
                   static_cast<double>(totalDrops) / metrics.txPackets)
             : -1.0;
 
-        // Measure the combined queue occupancy at both ends
+        // Integrate occupancy up to this collection timestamp.
+        UpdateQueueOccupancy(link.linkId, Simulator::Now());
+        QueueOccupancyState& queueState = queueOccupancy.at(link.linkId);
+
+        double intervalSeconds =
+            (Simulator::Now() - queueState.intervalStart).GetSeconds();
+
+        double queueOccAvg = intervalSeconds > 0.0
+            ? queueState.occupancyTimeArea / intervalSeconds
+            : static_cast<double>(queueState.currentPackets);
+
+        uint32_t queueOccPeak = queueState.peakPackets;
+
+        // Preserve the instantaneous occupancy for comparison.
         uint32_t queueOcc = 0;
+        bool queuesValid = true;
 
         for (uint32_t side = 0; side < 2; side++)
         {
@@ -225,6 +382,34 @@ void CollectLinkMetrics(
             if (device && device->GetQueue())
             {
                 queueOcc += device->GetQueue()->GetNPackets();
+            }
+            else
+            {
+                queuesValid = false;
+            }
+        }
+
+        if (!queuesValid)
+        {
+            ++invalidQueueLinks;
+        }
+        else
+        {
+            uint32_t mismatch =
+                queueState.currentPackets > queueOcc
+                    ? queueState.currentPackets - queueOcc
+                    : queueOcc - queueState.currentPackets;
+
+            if (mismatch > 0)
+            {
+                ++mismatchLinks;
+                maxQueueMismatch = max(maxQueueMismatch, mismatch);
+
+                cerr << "[QUEUE-MISMATCH] time=" << now
+                     << " link=" << link.linkId
+                     << " tracked=" << queueState.currentPackets
+                     << " actual=" << queueOcc
+                     << " difference=" << mismatch << endl;
             }
         }
 
@@ -265,12 +450,24 @@ void CollectLinkMetrics(
              << delayMs << ","
              << lossRate << ","
              << queueOcc << ","
+             << queueOccAvg << ","
+             << queueOccPeak << ","
              << (link.linkUp ? 1 : 0) << ","
-             << futureFailure << "\n";
+             << futureFailure << ","
+             << metrics.mainFlowTxPackets << "\n";
 
-        // Reset interval measurements after writing this sample
+        // Reset interval accumulators, preserving the live packet count.
         metrics = LinkMetrics{};
+        queueState.occupancyTimeArea = 0.0;
+        queueState.peakPackets = queueState.currentPackets;
+        queueState.intervalStart = Simulator::Now();
     }
+
+    cout << "[QUEUE-CHECK] time=" << now
+         << " links=" << links->size()
+         << " mismatches=" << mismatchLinks
+         << " invalid_queues=" << invalidQueueLinks
+         << " max_difference=" << maxQueueMismatch << endl;
 
     file.close();
 

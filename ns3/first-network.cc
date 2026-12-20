@@ -61,11 +61,17 @@ int main(int argc, char *argv[])
     uint32_t seed = 1;
     uint64_t runNumber = 1;
 
+    // Select AI-assisted routing or standalone Dijkstra.
+    string routingMode = "ai";
+
     // introducing cmd arguments to change time to showcase real time dynamic failures
     CommandLine cmd;
     // Allow each simulation to use a reproducible seed and run number.
     cmd.AddValue("seed", "Random number generator seed", seed);
     cmd.AddValue("runNumber", "Independent random number generator run", runNumber);
+    cmd.AddValue("routingMode",
+                 "Routing mode: ai or dijkstra",
+                 routingMode);
     cmd.AddValue("failureTime", "Time at which the link fails", failureTime);
     cmd.AddValue("degradationInterval", "Interval between degradation events",degradationInterval);
     cmd.AddValue("failureNodeA", "First endpoint of the failing link", failureNodeA);
@@ -86,6 +92,15 @@ int main(int argc, char *argv[])
     cmd.AddValue("secondFailureNodeA", "First endpoint of the second failing link", secondFailureNodeA);
     cmd.AddValue("secondFailureNodeB", "Second endpoint of the second failing link", secondFailureNodeB);
     cmd.Parse(argc, argv);
+
+    if (routingMode != "ai" && routingMode != "dijkstra")
+    {
+        cerr << "ERROR: routingMode must be 'ai' or 'dijkstra'!" << endl;
+        return 1;
+    }
+
+    bool useAiRouting = (routingMode == "ai");
+    cout << "Routing mode: " << routingMode << endl;
 
     // Apply the selected seed and independent run number before simulation.
     RngSeedManager::SetSeed(seed);
@@ -108,11 +123,19 @@ int main(int argc, char *argv[])
     return 1;
     }
 
-    // Ensureingall degradation events happen before the failure
-    if (failureTime <= degradationInterval * degradationSteps) {
-    cerr << "ERROR: Failure time is too early for the degradation schedule!"
-         << endl;
-    return 1;
+    // Ensure both degradation schedules begin when metric collection is active.
+    constexpr double metricsStartTime = 2.0;
+
+    if (failureTime - degradationSteps * degradationInterval < metricsStartTime) {
+        cerr << "ERROR: First degradation schedule begins before metric collection!"
+             << endl;
+        return 1;
+    }
+
+    if (secondFailureTime - degradationSteps * degradationInterval < metricsStartTime) {
+        cerr << "ERROR: Second degradation schedule begins before metric collection!"
+             << endl;
+        return 1;
     }
 
     // Ensure the second failure occurs after the first
@@ -182,19 +205,35 @@ int main(int argc, char *argv[])
     }
 
     auto controller = make_shared<ControllerClient>();
-    bool controllerConnected = controller->Connect();
+    bool controllerConnected = false;
 
-    if (controllerConnected)
+    if (useAiRouting)
     {
-        cout << "Python AI controller connected successfully!" << endl;
+        controllerConnected = controller->Connect();
+
+        if (controllerConnected)
+        {
+            cout << "Python AI controller connected successfully!" << endl;
+        }
+        else
+        {
+            cout << "Python AI controller unavailable. "
+                 << "Dijkstra fallback will be used." << endl;
+        }
     }
     else
     {
-        cout << "Python AI controller unavailable. "
-             << "Dijkstra fallback will be used." << endl;
+        cout << "Standalone Dijkstra mode: Python controller disabled."
+             << endl;
     }
 
-    AiRoutingHelper routingHelper(sharedLinks, graph, controller);
+    auto mainFlowConfig = make_shared<MainFlowConfig>();
+    mainFlowConfig->sourceNode = sourceNode;
+    mainFlowConfig->destinationNode = destinationNode;
+
+    AiRoutingHelper routingHelper(
+        sharedLinks, graph, controller, useAiRouting, mainFlowConfig
+    );
 
     InstallTopology(
         numNodes, topology, nodes, sharedLinks, routingHelper
@@ -223,6 +262,21 @@ int main(int argc, char *argv[])
 
         NS_ABORT_MSG_IF(!deviceA->GetQueue() || !deviceB->GetQueue(),
                         "Missing device queue on link " << i);
+
+        uint32_t initialQueuePackets =
+            deviceA->GetQueue()->GetNPackets() +
+            deviceB->GetQueue()->GetNPackets();
+
+        InitializeLinkQueueTracking(i, initialQueuePackets);
+
+        ok &= deviceA->GetQueue()->TraceConnectWithoutContext(
+            "Enqueue", MakeBoundCallback(&LinkQueueEnqueue, i));
+        ok &= deviceB->GetQueue()->TraceConnectWithoutContext(
+            "Enqueue", MakeBoundCallback(&LinkQueueEnqueue, i));
+        ok &= deviceA->GetQueue()->TraceConnectWithoutContext(
+            "Dequeue", MakeBoundCallback(&LinkQueueDequeue, i));
+        ok &= deviceB->GetQueue()->TraceConnectWithoutContext(
+            "Dequeue", MakeBoundCallback(&LinkQueueDequeue, i));
 
         ok &= deviceA->GetQueue()->TraceConnectWithoutContext("Drop", MakeBoundCallback(&LinkQueueDrop, i));
         ok &= deviceB->GetQueue()->TraceConnectWithoutContext("Drop", MakeBoundCallback(&LinkQueueDrop, i));
@@ -275,6 +329,13 @@ int main(int argc, char *argv[])
         cerr << "ERROR: No active destination interface found!" << endl;
         return 1;
     }
+
+    // Share the selected server endpoint with every routing instance.
+    mainFlowConfig->serverAddress = serverAddress;
+    mainFlowConfig->serverAddressSet = true;
+
+    cout << "Main-flow tracking endpoint: node "
+         << sourceNode << " -> " << serverAddress << endl;
 
     // Find the physical link selected for failure
     NetDeviceContainer failureLink;
@@ -361,36 +422,45 @@ int main(int argc, char *argv[])
     clientApp.Start(Seconds(2.0));
     clientApp.Stop(Seconds(simulationEndTime));
 
-    // Install lightweight direct-link probes on all 30 physical links.
-    // Each link gets its own UDP echo server and client.
-    for (uint32_t i = 0; i < links.size(); ++i)
+    // Install direct-link probes only when probePackets is positive.
+    // Zero disables probes; it must not be passed to ns-3 MaxPackets,
+    // because ns-3 interprets MaxPackets=0 as unlimited transmissions.
+    if (probePackets > 0)
     {
-        uint16_t probePort = 10000 + i;
+        for (uint32_t i = 0; i < links.size(); ++i)
+        {
+            uint16_t probePort = 10000 + i;
 
-        UdpEchoServerHelper probeServer(probePort);
-        ApplicationContainer probeServerApp =
-            probeServer.Install(nodes.Get(links[i].nodeB));
+            UdpEchoServerHelper probeServer(probePort);
+            ApplicationContainer probeServerApp =
+                probeServer.Install(nodes.Get(links[i].nodeB));
 
-        probeServerApp.Start(Seconds(1.5));
-        probeServerApp.Stop(Seconds(simulationEndTime));
+            probeServerApp.Start(Seconds(1.5));
+            probeServerApp.Stop(Seconds(simulationEndTime));
 
-        Ipv4Address probeAddress =
-            links[i].interfaces.GetAddress(1);
+            Ipv4Address probeAddress =
+                links[i].interfaces.GetAddress(1);
 
-        UdpEchoClientHelper probeClient(probeAddress, probePort);
-        probeClient.SetAttribute("MaxPackets", UintegerValue(probePackets));
-        probeClient.SetAttribute("Interval", TimeValue(Seconds(0.2)));
-        probeClient.SetAttribute("PacketSize", UintegerValue(256));
+            UdpEchoClientHelper probeClient(probeAddress, probePort);
+            probeClient.SetAttribute("MaxPackets", UintegerValue(probePackets));
+            probeClient.SetAttribute("Interval", TimeValue(Seconds(0.2)));
+            probeClient.SetAttribute("PacketSize", UintegerValue(256));
 
-        ApplicationContainer probeClientApp =
-            probeClient.Install(nodes.Get(links[i].nodeA));
+            ApplicationContainer probeClientApp =
+                probeClient.Install(nodes.Get(links[i].nodeA));
 
-        probeClientApp.Start(Seconds(2.1));
-        probeClientApp.Stop(Seconds(simulationEndTime));
+            probeClientApp.Start(Seconds(2.1));
+            probeClientApp.Stop(Seconds(simulationEndTime));
+        }
+
+        cout << "Installed " << probePackets
+             << " direct-link probe packets per physical link across "
+             << links.size() << " links." << endl;
     }
-
-    cout << "Installed direct-link probes on "
-         << links.size() << " physical links." << endl;
+    else
+    {
+        cout << "Direct-link probes disabled (probePackets=0)." << endl;
+    }
 
     // 9. Run simulation
     FlowMonitorHelper flowmon;
@@ -400,33 +470,60 @@ int main(int argc, char *argv[])
 
     // Assign a unique ID to this simulation execution
     uint32_t runId =
-    GetNextRunId("resilientai_15node_dataset.csv");
+    GetNextRunId("data/resilientai_15node_queue_dataset_bidirectional.csv");
     cout << "Dataset run ID: " << runId << endl;
 
-    // Gradually degrade the Node 0 - Node 1 link
-    for (uint32_t i = 0; i < degradationSteps; i++){
-    double eventTime = failureTime -
-        (degradationSteps - i) * degradationInterval;
+    // Gradually degrade the first selected link before its failure.
+    for (uint32_t i = 0; i < degradationSteps; i++)
+    {
+        double eventTime = failureTime -
+            (degradationSteps - i) * degradationInterval;
 
-    uint32_t delayMs = initialDelayMs + i * delayIncrementMs;
+        uint32_t delayMs = initialDelayMs + i * delayIncrementMs;
 
-    Simulator::Schedule(
-        Seconds(eventTime),
-        &ChangeLinkDelay,
-        failureLink,
-        MilliSeconds(delayMs)
-    );
+        double errorRate = maximumPacketErrorRate *
+            static_cast<double>(i + 1) / degradationSteps;
 
-    double errorRate = maximumPacketErrorRate *
-        static_cast<double>(i + 1) / degradationSteps;
+        Simulator::Schedule(
+            Seconds(eventTime),
+            &ChangeLinkDelay,
+            failureLink,
+            MilliSeconds(delayMs)
+        );
 
-    Simulator::Schedule(
-        Seconds(eventTime),
-        &ApplyLinkPacketLoss,
-        failureLink,
-        errorRate
-    );
-}
+        Simulator::Schedule(
+            Seconds(eventTime),
+            &ApplyLinkPacketLoss,
+            failureLink,
+            errorRate
+        );
+    }
+
+    // Apply the same gradual degradation independently to the second link.
+    for (uint32_t i = 0; i < degradationSteps; i++)
+    {
+        double eventTime = secondFailureTime -
+            (degradationSteps - i) * degradationInterval;
+
+        uint32_t delayMs = initialDelayMs + i * delayIncrementMs;
+
+        double errorRate = maximumPacketErrorRate *
+            static_cast<double>(i + 1) / degradationSteps;
+
+        Simulator::Schedule(
+            Seconds(eventTime),
+            &ChangeLinkDelay,
+            secondFailureLink,
+            MilliSeconds(delayMs)
+        );
+
+        Simulator::Schedule(
+            Seconds(eventTime),
+            &ApplyLinkPacketLoss,
+            secondFailureLink,
+            errorRate
+        );
+    }
 // Schedule the actual link failure
 Simulator::Schedule(Seconds(failureTime),&FailLink, nodes, failureLink, &links, graph,failureNodeA,failureNodeB,sourceNode,destinationNode,serverAddress);
 
@@ -479,9 +576,10 @@ Simulator::Schedule(
     auto stats = flow.second;
 
     auto tuple = classifier->FindFlow(flow.first);
-    if (tuple.destinationPort != 9){
-    continue;
-    }  
+    if (tuple.destinationPort != 9 && tuple.sourcePort != 9)
+    {
+        continue;
+    }
 
     cout << "Flow " << flow.first << ": "
      << tuple.sourceAddress << " -> "
@@ -514,15 +612,28 @@ Simulator::Schedule(
         }
     }
 
-    dataset << Simulator::Now().GetSeconds() << ","
-            << failureTime << ","
-            << flow.first << ","
-            << stats.txPackets << ","
-            << stats.rxPackets << ","
-            << stats.lostPackets << ","
-            << pdr << ","
-            << avgDelayMs << ","
-            << throughputMbps << "\n";
+    cout << "[FLOW STATS] "
+         << "Flow=" << flow.first
+         << " TX=" << stats.txPackets
+         << " RX=" << stats.rxPackets
+         << " Lost=" << stats.lostPackets
+         << " PDR=" << pdr << "%"
+         << " AvgDelay=" << avgDelayMs << " ms"
+         << " Throughput=" << throughputMbps << " Mbps"
+         << endl;
+
+    if (tuple.destinationPort == 9)
+    {
+        dataset << Simulator::Now().GetSeconds() << ","
+                << failureTime << ","
+                << flow.first << ","
+                << stats.txPackets << ","
+                << stats.rxPackets << ","
+                << stats.lostPackets << ","
+                << pdr << ","
+                << avgDelayMs << ","
+                << throughputMbps << "\n";
+    }
 }
 
     

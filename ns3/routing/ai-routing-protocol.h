@@ -21,7 +21,9 @@ public:
         uint32_t nodeId,
         std::shared_ptr<std::vector<LinkInfo>> links,
         std::shared_ptr<std::vector<std::vector<int>>> graph,
-        std::shared_ptr<ControllerClient> controller
+        std::shared_ptr<ControllerClient> controller,
+        bool useAiRouting,
+        std::shared_ptr<MainFlowConfig> flowConfig
     );
 
     static ns3::TypeId GetTypeId();
@@ -72,6 +74,7 @@ private:
         ns3::Ptr<ns3::NetDevice> requestedOutputDevice,
         uint64_t previousDecisionId,
         bool trackFeedback,
+        uint64_t visitedNodes,
         uint64_t& decisionId,
         uint32_t& selectedNextHop,
         uint32_t& selectedLinkId
@@ -83,6 +86,8 @@ private:
     std::shared_ptr<std::vector<LinkInfo>> m_links;
     std::shared_ptr<std::vector<std::vector<int>>> m_graph;
     std::shared_ptr<ControllerClient> m_controller;
+    std::shared_ptr<MainFlowConfig> m_flowConfig;
+    bool m_useAiRouting;
     std::map<uint64_t, uint32_t> m_decisionLinks;
 };
 
@@ -92,7 +97,9 @@ public:
     AiRoutingHelper(
         std::shared_ptr<std::vector<LinkInfo>> links,
         std::shared_ptr<std::vector<std::vector<int>>> graph,
-        std::shared_ptr<ControllerClient> controller
+        std::shared_ptr<ControllerClient> controller,
+        bool useAiRouting,
+        std::shared_ptr<MainFlowConfig> flowConfig
     );
 
     AiRoutingHelper* Copy() const override;
@@ -105,6 +112,8 @@ private:
     std::shared_ptr<std::vector<LinkInfo>> m_links;
     std::shared_ptr<std::vector<std::vector<int>>> m_graph;
     std::shared_ptr<ControllerClient> m_controller;
+    bool m_useAiRouting;
+    std::shared_ptr<MainFlowConfig> m_flowConfig;
 };
 
 #endif

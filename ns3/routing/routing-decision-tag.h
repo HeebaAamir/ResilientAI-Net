@@ -23,19 +23,22 @@ public:
         uint64_t decisionId,
         uint32_t previousNode,
         uint32_t selectedNextHop,
-        uint32_t destinationNode
+        uint32_t destinationNode,
+        uint64_t visitedNodes
     );
 
     uint64_t GetDecisionId() const;
     uint32_t GetPreviousNode() const;
     uint32_t GetSelectedNextHop() const;
     uint32_t GetDestinationNode() const;
+    uint64_t GetVisitedNodes() const;
 
 private:
     uint64_t m_decisionId;
     uint32_t m_previousNode;
     uint32_t m_selectedNextHop;
     uint32_t m_destinationNode;
+    uint64_t m_visitedNodes;
 };
 
 #endif

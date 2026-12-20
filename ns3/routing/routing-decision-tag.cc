@@ -6,7 +6,8 @@ RoutingDecisionTag::RoutingDecisionTag()
     : m_decisionId(0),
       m_previousNode(0),
       m_selectedNextHop(0),
-      m_destinationNode(0)
+      m_destinationNode(0),
+      m_visitedNodes(0)
 {
 }
 
@@ -30,7 +31,7 @@ RoutingDecisionTag::GetInstanceTypeId() const
 uint32_t
 RoutingDecisionTag::GetSerializedSize() const
 {
-    return 20;
+    return 28;
 }
 
 void
@@ -40,6 +41,7 @@ RoutingDecisionTag::Serialize(ns3::TagBuffer buffer) const
     buffer.WriteU32(m_previousNode);
     buffer.WriteU32(m_selectedNextHop);
     buffer.WriteU32(m_destinationNode);
+    buffer.WriteU64(m_visitedNodes);
 }
 
 void
@@ -49,6 +51,7 @@ RoutingDecisionTag::Deserialize(ns3::TagBuffer buffer)
     m_previousNode = buffer.ReadU32();
     m_selectedNextHop = buffer.ReadU32();
     m_destinationNode = buffer.ReadU32();
+    m_visitedNodes = buffer.ReadU64();
 }
 
 void
@@ -57,7 +60,8 @@ RoutingDecisionTag::Print(std::ostream& os) const
     os << "decision=" << m_decisionId
        << " previous=" << m_previousNode
        << " next=" << m_selectedNextHop
-       << " destination=" << m_destinationNode;
+       << " destination=" << m_destinationNode
+       << " visited=0x" << std::hex << m_visitedNodes << std::dec;
 }
 
 void
@@ -65,13 +69,15 @@ RoutingDecisionTag::Set(
     uint64_t decisionId,
     uint32_t previousNode,
     uint32_t selectedNextHop,
-    uint32_t destinationNode
+    uint32_t destinationNode,
+    uint64_t visitedNodes
 )
 {
     m_decisionId = decisionId;
     m_previousNode = previousNode;
     m_selectedNextHop = selectedNextHop;
     m_destinationNode = destinationNode;
+    m_visitedNodes = visitedNodes;
 }
 
 uint64_t
@@ -96,4 +102,10 @@ uint32_t
 RoutingDecisionTag::GetDestinationNode() const
 {
     return m_destinationNode;
+}
+
+uint64_t
+RoutingDecisionTag::GetVisitedNodes() const
+{
+    return m_visitedNodes;
 }

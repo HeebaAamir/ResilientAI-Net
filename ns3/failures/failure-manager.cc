@@ -102,12 +102,25 @@ void ChangeLinkDelay(NetDeviceContainer link, Time newDelay)
             link.Get(0)->GetChannel()
         );
 
+    if (!channel)
+    {
+        cerr << "ERROR: Could not obtain point-to-point channel!"
+             << endl;
+        return;
+    }
+
     channel->SetAttribute("Delay", TimeValue(newDelay));
 
-    cout << "Link delay changed to "
-         << newDelay.GetMilliSeconds() << " ms at "
-         << Simulator::Now().GetSeconds() << " seconds"
-         << endl;
+    TimeValue actualDelay;
+    channel->GetAttribute("Delay", actualDelay);
+
+    cout << "Link " << link.Get(0)->GetNode()->GetId()
+         << " <-> " << link.Get(1)->GetNode()->GetId()
+         << " | requested delay: " << newDelay.GetMilliSeconds()
+         << " ms | actual channel delay: "
+         << actualDelay.Get().GetMilliSeconds()
+         << " ms | time: " << Simulator::Now().GetSeconds()
+         << " seconds" << endl;
 }
 
 

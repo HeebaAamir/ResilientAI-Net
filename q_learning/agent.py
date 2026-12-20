@@ -100,15 +100,17 @@ class QLearningAgent:
 
         self._ensure_state(state)
 
-        # Preserve epsilon-greedy exploration.
-        if random.random() < epsilon:
-            return random.choice(valid_actions)
-
-        # Calculate learned Q-values.
+        # Initialize Q-values for every currently valid action.
+        # Do this before exploration so an epsilon-greedy decision
+        # cannot leave a newly created state with an empty action map.
         q_values = {
             action: self.get_q_value(state, action)
             for action in valid_actions
         }
+
+        # Preserve epsilon-greedy exploration.
+        if random.random() < epsilon:
+            return random.choice(valid_actions)
 
         best_value = max(q_values.values())
 

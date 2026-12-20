@@ -18,6 +18,9 @@ void LinkTx(uint32_t id, ns3::Ptr<const ns3::Packet> packet);
 void LinkRx(uint32_t id, ns3::Ptr<const ns3::Packet> packet);
 void LinkDrop(uint32_t id, ns3::Ptr<const ns3::Packet> packet);
 void LinkQueueDrop(uint32_t id, ns3::Ptr<const ns3::Packet> packet);
+void InitializeLinkQueueTracking(uint32_t id, uint32_t initialPackets);
+void LinkQueueEnqueue(uint32_t id, ns3::Ptr<const ns3::Packet> packet);
+void LinkQueueDequeue(uint32_t id, ns3::Ptr<const ns3::Packet> packet);
 
 void CollectMetrics(
     ns3::Ptr<ns3::FlowMonitor> monitor,

@@ -9,7 +9,7 @@ try:
         get_link_info
     )
     from .q_table_storage import load_q_table, save_q_table
-    from .rf_predictor import LinkRiskPredictor
+    from .rf_predictor_v3 import LinkRiskPredictorV3
 except ImportError:
     from agent import QLearningAgent
     from environment_fine_delay import (
@@ -18,7 +18,7 @@ except ImportError:
         get_link_info
     )
     from q_table_storage import load_q_table, save_q_table
-    from rf_predictor import LinkRiskPredictor
+    from rf_predictor_v3 import LinkRiskPredictorV3
 
 Q_LEARNING_DIR = Path(__file__).resolve().parent
 PRETRAINED_Q_TABLE = Q_LEARNING_DIR / "q_table_real_data_fine_delay.json"
@@ -56,7 +56,7 @@ class RoutingController:
         )
 
         # Load the trained Random Forest link-risk predictor.
-        self.rf_predictor = LinkRiskPredictor()
+        self.rf_predictor = LinkRiskPredictorV3()
 
         # Probability of selecting a random available action.
         self.epsilon = epsilon

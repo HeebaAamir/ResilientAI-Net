@@ -27,9 +27,11 @@ class RoutingRequestHandler(socketserver.StreamRequestHandler):
 
         # Keep reading messages until the connection is closed.
         for raw_message in self.rfile:
+            is_feedback = False
             try:
                 # Convert the received JSON message into a Python dictionary.
                 message = json.loads(raw_message.decode("utf-8"))
+                is_feedback = message.get("type") == "feedback"
 
                 # A message without a type field is treated as a routing request.
                 if "type" not in message:
@@ -51,13 +53,14 @@ class RoutingRequestHandler(socketserver.StreamRequestHandler):
                 json.JSONDecodeError
             ) as error:
 
-                # Report invalid messages and send an error response.
-                # The C++ client should reject this response and use Dijkstra.
+                # Report invalid messages. Feedback is one-way, so never
+                # send a response that could desynchronize the TCP stream.
                 print(f"Request error: {error}")
 
-                self.send_json({
-                    "error": str(error)
-                })
+                if not is_feedback:
+                    self.send_json({
+                        "error": str(error)
+                    })
 
             except (BrokenPipeError, ConnectionResetError):
                 # Stop processing if the other side disconnects unexpectedly.
