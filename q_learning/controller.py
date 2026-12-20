@@ -46,7 +46,8 @@ class RoutingController:
         forwarding_reward=0.0,
         failure_reward=-20.0,
         save_interval=50,
-        rf_q_gap=0.16
+        rf_q_gap=0.16,
+        use_rf=True
     ):
 
         # Create the Q-learning agent.
@@ -55,8 +56,12 @@ class RoutingController:
             discount_factor=discount_factor
         )
 
-        # Load the trained Random Forest link-risk predictor.
-        self.rf_predictor = LinkRiskPredictorV3()
+        # Enable or disable Random Forest assistance explicitly.
+        self.use_rf = bool(use_rf)
+        self.rf_predictor = (
+            LinkRiskPredictorV3() if self.use_rf else None
+        )
+        print(f"[RF-CONFIG] enabled={self.use_rf}")
 
         # Probability of selecting a random available action.
         self.epsilon = epsilon
@@ -149,66 +154,69 @@ class RoutingController:
             )
             return None
 
-        # Collect Random Forest link-risk predictions.
-        # RF assists Q-learning among candidates within rf_q_gap
-        # of the best learned Q-value.
-        self.last_link_risks = {}
+        if self.use_rf:
+            # Collect Random Forest link-risk predictions.
+            # RF assists Q-learning among candidates within rf_q_gap
+            # of the best learned Q-value.
+            self.last_link_risks = {}
 
-        try:
-            rf_time = float(request["simulation_time"])
-            if not math.isfinite(rf_time) or rf_time < 0:
-                raise ValueError("Invalid simulation time")
-        except (KeyError, TypeError, ValueError):
-            rf_time = None
+            try:
+                rf_time = float(request["simulation_time"])
+                if not math.isfinite(rf_time) or rf_time < 0:
+                    raise ValueError("Invalid simulation time")
+            except (KeyError, TypeError, ValueError):
+                rf_time = None
 
-        if rf_time is not None:
-            for neighbor in neighbors:
-                if not isinstance(neighbor, dict):
-                    continue
-
-                try:
-                    link_id = int(neighbor["link_id"])
-                    delay_ms = float(neighbor["delay_ms"])
-                    queue_occ = float(neighbor["queue_occupancy"])
-                    weight = float(neighbor["weight"])
-
-                    if not 0 <= link_id < 4294967295:
+            if rf_time is not None:
+                for neighbor in neighbors:
+                    if not isinstance(neighbor, dict):
                         continue
 
-                    if not all(math.isfinite(value) for value in (
-                        delay_ms, queue_occ, weight
-                    )):
+                    try:
+                        link_id = int(neighbor["link_id"])
+                        delay_ms = float(neighbor["delay_ms"])
+                        queue_occ = float(neighbor["queue_occupancy"])
+                        weight = float(neighbor["weight"])
+
+                        if not 0 <= link_id < 4294967295:
+                            continue
+
+                        if not all(math.isfinite(value) for value in (
+                            delay_ms, queue_occ, weight
+                        )):
+                            continue
+
+                        if queue_occ < 0 or weight < 0:
+                            continue
+
+                        risk = self.rf_predictor.predict(
+                            link_id=link_id,
+                            simulation_time=rf_time,
+                            delay_ms=delay_ms,
+                            queue_occ=queue_occ,
+                            weight=weight
+                        )
+
+                        if math.isfinite(risk):
+                            self.last_link_risks[link_id] = risk
+
+                    except (KeyError, TypeError, ValueError, OverflowError):
                         continue
 
-                    if queue_occ < 0 or weight < 0:
-                        continue
-
-                    risk = self.rf_predictor.predict(
-                        link_id=link_id,
-                        simulation_time=rf_time,
-                        delay_ms=delay_ms,
-                        queue_occ=queue_occ,
-                        weight=weight
+                if self.last_link_risks:
+                    print(
+                        f"[RF-OBSERVE] t={rf_time:.2f} "
+                        f"link risks={self.last_link_risks}"
                     )
-
-                    if math.isfinite(risk):
-                        self.last_link_risks[link_id] = risk
-
-                except (KeyError, TypeError, ValueError, OverflowError):
-                    continue
-
-            if self.last_link_risks:
+            else:
                 print(
-                    f"[RF-OBSERVE] t={rf_time:.2f} "
-                    f"link risks={self.last_link_risks}"
+                    "[RF-OBSERVE] Missing or invalid simulation_time; "
+                    "skipping RF predictions."
                 )
+
+
         else:
-            print(
-                "[RF-OBSERVE] Missing or invalid simulation_time; "
-                "skipping RF predictions."
-            )
-
-
+            self.last_link_risks = {}
         # Map RF link-risk predictions to available next-hop actions.
         risk_by_action = {}
 
@@ -234,7 +242,7 @@ class RoutingController:
             valid_actions,
             self.epsilon,
             risk_by_action=risk_by_action,
-            rf_q_gap=self.rf_q_gap
+            rf_q_gap=self.rf_q_gap if self.use_rf else 0.0
         )
 
         if action in risk_by_action:

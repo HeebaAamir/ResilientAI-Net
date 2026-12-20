@@ -155,9 +155,18 @@ class RoutingTCPServer(socketserver.TCPServer):
             random.seed(int(seed_value))
             print(f"[SERVER] Python random seed: {seed_value}")
 
+        # Enable RF by default; allow controlled ablation through the environment.
+        rf_setting = os.environ.get("RESILIENTAI_USE_RF", "1").strip().lower()
+        if rf_setting not in {"1", "0", "true", "false", "yes", "no", "on", "off"}:
+            raise ValueError(
+                f"Invalid RESILIENTAI_USE_RF value: {rf_setting}"
+            )
+        use_rf = rf_setting in {"1", "true", "yes", "on"}
+        print(f"[SERVER] Random Forest enabled: {use_rf}")
+
         # Create one controller for processing all routing requests
         # and feedback during the simulation.
-        self.controller = RoutingController()
+        self.controller = RoutingController(use_rf=use_rf)
 
 
 def main():
