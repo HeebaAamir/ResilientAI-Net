@@ -45,6 +45,9 @@ int main(int argc, char *argv[])
     double maximumPacketErrorRate = 0.10;
     // How long the simulation continues after the link fails
     double postFailureDuration = 5.0;
+    bool recoveryEnabled = false;
+    double firstRestoreTime = 9.0;
+    double secondRestoreTime = 10.0;
 
     // Configure the traffic endpoints
     uint32_t sourceNode = 0;
@@ -91,6 +94,9 @@ int main(int argc, char *argv[])
     cmd.AddValue("secondFailureTime", "Time at which the second link fails", secondFailureTime);
     cmd.AddValue("secondFailureNodeA", "First endpoint of the second failing link", secondFailureNodeA);
     cmd.AddValue("secondFailureNodeB", "Second endpoint of the second failing link", secondFailureNodeB);
+    cmd.AddValue("recoveryEnabled", "Enable link restoration experiment", recoveryEnabled);
+    cmd.AddValue("firstRestoreTime", "Restoration time for first link", firstRestoreTime);
+    cmd.AddValue("secondRestoreTime", "Restoration time for second link", secondRestoreTime);
     cmd.Parse(argc, argv);
 
     if (routingMode != "ai" && routingMode != "dijkstra")
@@ -529,6 +535,25 @@ Simulator::Schedule(Seconds(failureTime),&FailLink, nodes, failureLink, &links, 
 
 // Schedule the 2nd link failure
 Simulator::Schedule(Seconds(secondFailureTime), &FailLink, nodes, secondFailureLink, &links, graph, secondFailureNodeA, secondFailureNodeB, sourceNode, destinationNode, serverAddress);
+
+if (recoveryEnabled)
+{
+    if (firstRestoreTime <= failureTime ||
+        secondRestoreTime <= secondFailureTime ||
+        firstRestoreTime >= simulationEndTime ||
+        secondRestoreTime >= simulationEndTime)
+    {
+        cerr << "ERROR: Invalid link restoration times!" << endl;
+        return 1;
+    }
+
+    Simulator::Schedule(Seconds(firstRestoreTime), &RestoreLink,
+        nodes, failureLink, &links, graph, failureNodeA, failureNodeB);
+
+    Simulator::Schedule(Seconds(secondRestoreTime), &RestoreLink,
+        nodes, secondFailureLink, &links, graph,
+        secondFailureNodeA, secondFailureNodeB);
+}
 
 // Start collecting metrics at 2 seconds
     Simulator::Schedule(

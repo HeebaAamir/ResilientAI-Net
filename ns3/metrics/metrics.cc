@@ -14,6 +14,8 @@ using namespace ns3;
 
 // Shared per-link metrics
 map<uint32_t, LinkMetrics> linkMetrics;
+// Most recently completed interval, retained for live routing decisions.
+map<uint32_t, LinkMetrics> completedLinkMetrics;
 map<pair<uint32_t, uint64_t>, Time> linkTxTimes;
 
 struct QueueOccupancyState
@@ -455,6 +457,9 @@ void CollectLinkMetrics(
              << (link.linkUp ? 1 : 0) << ","
              << futureFailure << ","
              << metrics.mainFlowTxPackets << "\n";
+
+        // Publish this completed interval before resetting its accumulators.
+        completedLinkMetrics[link.linkId] = metrics;
 
         // Reset interval accumulators, preserving the live packet count.
         metrics = LinkMetrics{};

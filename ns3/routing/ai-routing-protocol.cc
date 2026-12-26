@@ -231,9 +231,9 @@ AiRoutingProtocol::SelectRoute(
         double delayMs = -1.0;
         double lossRate = -1.0;
 
-        auto metricsIt = linkMetrics.find(link.linkId);
+        auto metricsIt = completedLinkMetrics.find(link.linkId);
 
-        if (metricsIt != linkMetrics.end())
+        if (metricsIt != completedLinkMetrics.end())
         {
             const LinkMetrics& metrics = metricsIt->second;
 

@@ -12,6 +12,7 @@
 #include <utility>
 
 extern std::map<uint32_t, LinkMetrics> linkMetrics;
+extern std::map<uint32_t, LinkMetrics> completedLinkMetrics;
 extern std::map<std::pair<uint32_t, uint64_t>, ns3::Time> linkTxTimes;
 
 void LinkTx(uint32_t id, ns3::Ptr<const ns3::Packet> packet);

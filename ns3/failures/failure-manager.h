@@ -20,6 +20,15 @@ void FailLink(
     ns3::Ipv4Address destination
 );
 
+void RestoreLink(
+    ns3::NodeContainer nodes,
+    ns3::NetDeviceContainer link,
+    std::vector<LinkInfo>* links,
+    std::shared_ptr<std::vector<std::vector<int>>> graph,
+    uint32_t nodeA,
+    uint32_t nodeB
+);
+
 void ChangeLinkDelay(ns3::NetDeviceContainer link, ns3::Time newDelay);
 
 

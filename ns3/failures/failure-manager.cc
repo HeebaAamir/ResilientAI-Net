@@ -8,6 +8,7 @@
 
 
 #include <iostream>
+#include <algorithm>
 
 using namespace std;
 using namespace ns3;
@@ -159,4 +160,63 @@ void ApplyLinkPacketLoss(NetDeviceContainer link, double errorRate)
          << errorRate * 100.0 << "% at "
          << Simulator::Now().GetSeconds() << " seconds"
          << endl;
+}
+
+// Restore a previously failed and degraded physical link.
+void RestoreLink(
+    NodeContainer nodes,
+    NetDeviceContainer link,
+    vector<LinkInfo>* links,
+    shared_ptr<vector<vector<int>>> graph,
+    uint32_t nodeA,
+    uint32_t nodeB
+)
+{
+    Ptr<Ipv4> ipv4A = nodes.Get(nodeA)->GetObject<Ipv4>();
+    Ptr<Ipv4> ipv4B = nodes.Get(nodeB)->GetObject<Ipv4>();
+
+    uint32_t interfaceA = ipv4A->GetInterfaceForDevice(link.Get(0));
+    uint32_t interfaceB = ipv4B->GetInterfaceForDevice(link.Get(1));
+
+    if (interfaceA == uint32_t(-1) || interfaceB == uint32_t(-1))
+    {
+        cerr << "ERROR: Cannot restore link interfaces!" << endl;
+        return;
+    }
+
+    auto it = find_if(links->begin(), links->end(),
+        [nodeA, nodeB](const LinkInfo& info) {
+            return (info.nodeA == nodeA && info.nodeB == nodeB) ||
+                   (info.nodeA == nodeB && info.nodeB == nodeA);
+        });
+
+    if (it == links->end())
+    {
+        cerr << "ERROR: Link not found in LinkInfo!" << endl;
+        return;
+    }
+
+    ipv4A->SetUp(interfaceA);
+    ipv4B->SetUp(interfaceB);
+
+    (*graph)[nodeA][nodeB] = it->weight;
+    (*graph)[nodeB][nodeA] = it->weight;
+    it->linkUp = true;
+
+    Ptr<PointToPointChannel> channel =
+        DynamicCast<PointToPointChannel>(link.Get(0)->GetChannel());
+
+    if (channel)
+        channel->SetAttribute("Delay", TimeValue(MilliSeconds(2)));
+
+    for (uint32_t side = 0; side < 2; side++)
+    {
+        Ptr<PointToPointNetDevice> device =
+            DynamicCast<PointToPointNetDevice>(link.Get(side));
+        if (device)
+            device->SetReceiveErrorModel(nullptr);
+    }
+
+    cout << "\nLINK RESTORED: Node " << nodeA << " - Node " << nodeB
+         << " at " << Simulator::Now().GetSeconds() << " seconds\n";
 }
